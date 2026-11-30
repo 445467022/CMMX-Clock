@@ -1629,69 +1629,69 @@ jobs:
               }
           }
 
-          @Composable
-          val ctx = LocalContext.current
-          fun FormPanel(formStages: List<Stage>, loopStages: List<Stage>, loopEnabled: Boolean, scheduleEnabled: Boolean,
-                        onStagesChange: (List<Stage>) -> Unit, onLoopChange: (Boolean) -> Unit, onScheduleChange: (Boolean) -> Unit) {
-              val running = (TimerService.state.collectAsState().value[2]?.running == true)
-              val smallStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
-              Card(Modifier.fillMaxWidth()) {
-                  Column(Modifier.padding(10.dp)) {
-                      Row(verticalAlignment = Alignment.CenterVertically) {
-                          Text("表单阶段 (${formStages.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                          TextButton(onClick = { onStagesChange(formStages + Stage("阶段${formStages.size + 1}", 10, 0)) },
-                              enabled = !running && formStages.size < 50) { Text("+ 手动") }
-                          TextButton(onClick = { onStagesChange(emptyList()) },
-                              enabled = !running && formStages.isNotEmpty()) { Text("清空", color = MaterialTheme.colorScheme.error) }
-                      }
-                      formStages.forEachIndexed { i, st ->
-                          Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                              Column(Modifier.padding(6.dp)) {
-                                  Row(verticalAlignment = Alignment.CenterVertically) {
-                                      CompactTextField(st.name, { v -> onStagesChange(formStages.toMutableList().also { it[i] = st.copy(name = v) }) },
-                                          Modifier.weight(1f), !running, "名称", KeyboardType.Text, smallStyle)
-                                      IconButton({ onStagesChange(formStages.toMutableList().also { it.removeAt(i) }) },
-                                          enabled = !running, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Delete, contentDescription = "删", modifier = Modifier.size(16.dp)) }
-                                  }
-                                  Spacer(Modifier.height(2.dp))
-                                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                      val startStr = if (st.startMin >= 0) formatHm(st.startMin) else "00:00"
-                                      val endStr = if (st.startMin >= 0) formatHm(st.startMin + st.minutes) else "00:00"
-                                      FixedTimeField(startStr, { v -> parseHm(v)?.let { onStagesChange(formStages.toMutableList().also { l -> l[i] = st.copy(startMin = it) }) } }, !running, smallStyle)
-                                      Text("→", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                      FixedTimeField(endStr, { v ->
-                                          val end = parseHm(v)
-                                          if (end != null && st.startMin >= 0) {
-                                              val newMin = ((end - st.startMin) % 1440 + 1440) % 1440
-                                              if (newMin > 0) onStagesChange(formStages.toMutableList().also { l -> l[i] = st.copy(minutes = newMin) })
-                                          }
-                                      }, !running, smallStyle)
-                                      Spacer(Modifier.weight(1f))
-                                      Text("共 ${st.minutes}分", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                                  }
-                              }
-                          }
-                      }
-                      Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                          Text("结束后重新开始", Modifier.weight(1f))
-                          Switch(loopEnabled, { onLoopChange(it) }, enabled = !running)
-                      }
-                      Spacer(Modifier.height(4.dp))
-                      GeneratePanel(formStages = formStages, loopStages = loopStages, running = running, onGenerate = { s, e, template ->
-                          val gen = fillSchedule(s, e, template)
-                          val merged = mergeStages(formStages, gen)
-                          onStagesChange(merged)
-                          Store.saveLastTemplate(ctx, gen)
-                          if (scheduleEnabled) ScheduleReceiver.scheduleNext(ctx)
-                      })
-                      Spacer(Modifier.height(6.dp))
-                      Row(verticalAlignment = Alignment.CenterVertically) {
-                          Text("每天自动执行", Modifier.weight(1f))
-                          Switch(scheduleEnabled, { onScheduleChange(it) }, enabled = !running)
-                      }
-                  }
-              }
-          }
+@Composable
+fun FormPanel(formStages: List<Stage>, loopStages: List<Stage>, loopEnabled: Boolean, scheduleEnabled: Boolean,
+              onStagesChange: (List<Stage>) -> Unit, onLoopChange: (Boolean) -> Unit, onScheduleChange: (Boolean) -> Unit) {
+    val ctx = LocalContext.current
+    val running = (TimerService.state.collectAsState().value[2]?.running == true)
+    val smallStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("表单阶段 (${formStages.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { onStagesChange(formStages + Stage("阶段${formStages.size + 1}", 10, 0)) },
+                    enabled = !running && formStages.size < 50) { Text("+ 手动") }
+                TextButton(onClick = { onStagesChange(emptyList()) },
+                    enabled = !running && formStages.isNotEmpty()) { Text("清空", color = MaterialTheme.colorScheme.error) }
+            }
+            formStages.forEachIndexed { i, st ->
+                Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Column(Modifier.padding(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CompactTextField(st.name, { v -> onStagesChange(formStages.toMutableList().also { it[i] = st.copy(name = v) }) },
+                                Modifier.weight(1f), !running, "名称", KeyboardType.Text, smallStyle)
+                            IconButton({ onStagesChange(formStages.toMutableList().also { it.removeAt(i) }) },
+                                enabled = !running, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Delete, contentDescription = "删", modifier = Modifier.size(16.dp)) }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val startStr = if (st.startMin >= 0) formatHm(st.startMin) else "00:00"
+                            val endStr = if (st.startMin >= 0) formatHm(st.startMin + st.minutes) else "00:00"
+                            FixedTimeField(startStr, { v -> parseHm(v)?.let { onStagesChange(formStages.toMutableList().also { l -> l[i] = st.copy(startMin = it) }) } }, !running, smallStyle)
+                            Text("→", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            FixedTimeField(endStr, { v ->
+                                val end = parseHm(v)
+                                if (end != null && st.startMin >= 0) {
+                                    val newMin = ((end - st.startMin) % 1440 + 1440) % 1440
+                                    if (newMin > 0) onStagesChange(formStages.toMutableList().also { l -> l[i] = st.copy(minutes = newMin) })
+                                }
+                            }, !running, smallStyle)
+                            Spacer(Modifier.weight(1f))
+                            Text("共 ${st.minutes}分", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("结束后重新开始", Modifier.weight(1f))
+                Switch(loopEnabled, { onLoopChange(it) }, enabled = !running)
+            }
+            Spacer(Modifier.height(4.dp))
+            GeneratePanel(formStages = formStages, loopStages = loopStages, running = running, onGenerate = { s, e, template ->
+                val gen = fillSchedule(s, e, template)
+                val merged = mergeStages(formStages, gen)
+                onStagesChange(merged)
+                Store.saveLastTemplate(ctx, gen)
+                if (scheduleEnabled) ScheduleReceiver.scheduleNext(ctx)
+            })
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("每天自动执行", Modifier.weight(1f))
+                Switch(scheduleEnabled, { onScheduleChange(it) }, enabled = !running)
+            }
+        }
+    }
+}
 
           fun fillSchedule(startMin: Int, endMin: Int, template: List<Stage>): List<Stage> {
               if (startMin >= endMin || template.isEmpty()) return emptyList()
