@@ -1,600 +1,2277 @@
-package com.example.looptimer
+name: Build APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
 
-import android.app.AlarmManager
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Context
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.Ringtone
-import android.media.RingtoneManager
-import android.os.Build
-import android.os.IBinder
-import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
-import org.json.JSONObject
-import java.time.Duration
-import java.time.LocalDateTime
-import java.time.LocalTime
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
 
-data class SlotStatus(
-    val kind: Int = 0,
-    val running: Boolean = false, val paused: Boolean = false, val waiting: Boolean = false,
-    val ringing: Boolean = false, val stageName: String = "", val nextStageName: String = "",
-    val stageIndex: Int = 0, val stageCount: Int = 0, val remainingMs: Long = 0L,
-    val stageDurationMs: Long = 0L, val loop: Boolean = false, val finished: Boolean = false
-)
+      - name: Generate project files
+        run: |
+          mkdir -p app/src/main/java/com/example/looptimer
+          mkdir -p app/src/main/res/values
 
-class Slot(val kind: Int, val stages: List<Stage>, val loop: Boolean) {
-    var index = 0
-    var endTime = 0L
-    var pausedRemaining = 0L
-    var paused = false
-    var waiting = false
-    var pendingIndex = -1
-    var nextStartAtMs = 0L
-    var running = false
-    var finished = false
-    var tickerJob: Job? = null
-}
+          cat > gradle.properties <<'GF_EOF'
+          android.useAndroidX=true
+          android.enableJetifier=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          GF_EOF
 
-class TimerService : Service() {
-    companion object {
-        const val A_START = "looptimer.action.START"
-        const val A_PAUSE = "looptimer.action.PAUSE"
-        const val A_RESUME = "looptimer.action.RESUME"
-        const val A_SKIP = "looptimer.action.SKIP"
-        const val A_STOP = "looptimer.action.STOP"
-        const val A_STOP_RING = "looptimer.action.STOP_RING"
-        const val A_FORCE_TICK = "looptimer.action.FORCE_TICK"
-        const val A_ADJUST = "looptimer.action.ADJUST"
-        const val EXTRA_STAGES = "stages"
-        const val EXTRA_LOOP = "loop"
-        const val EXTRA_KIND = "kind"
-        const val EXTRA_DELTA = "delta_ms"
-        private const val CH_FG = "loop_timer_fg_v5"
-        private const val CH_PROGRESS = "loop_timer_progress_v1"
-        private const val RING_CH = "loop_timer_ring_v3"
-        private const val BASE_NOTIF_ID = 1001
-        private const val FG_ID = 990
-        private const val RING_ID = 2003
-        private val _state = MutableStateFlow<Map<Int, SlotStatus>>(emptyMap())
-        val state = _state.asStateFlow()
+          cat > settings.gradle.kts <<'SG_EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "LoopTimer"
+          include(":app")
+          SG_EOF
 
-        fun start(ctx: Context, kind: Int, stages: List<Stage>, loop: Boolean) {
-            ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
-                action = A_START; putExtra(EXTRA_KIND, kind)
-                putExtra(EXTRA_STAGES, encode(stages)); putExtra(EXTRA_LOOP, loop)
-            })
-        }
-        fun pause(ctx: Context, kind: Int) = send(ctx, A_PAUSE, kind)
-        fun resume(ctx: Context, kind: Int) = send(ctx, A_RESUME, kind)
-        fun skip(ctx: Context, kind: Int) = send(ctx, A_SKIP, kind)
-        fun stop(ctx: Context, kind: Int) = send(ctx, A_STOP, kind)
-        fun stopRing(ctx: Context) {
-            ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).setAction(A_STOP_RING))
-        }
-        fun adjust(ctx: Context, kind: Int, deltaMs: Long) {
-            ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
-                action = A_ADJUST; putExtra(EXTRA_KIND, kind); putExtra(EXTRA_DELTA, deltaMs)
-            })
-        }
-        private fun send(ctx: Context, a: String, kind: Int) {
-            ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
-                action = a; putExtra(EXTRA_KIND, kind)
-            })
-        }
-        private fun encode(l: List<Stage>): String {
-            val a = JSONArray()
-            l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes).put("startMin", it.startMin)) }
-            return a.toString()
-        }
-        private fun decode(raw: String?): List<Stage> {
-            if (raw.isNullOrBlank()) return emptyList()
-            return try {
-                val a = JSONArray(raw)
-                List(a.length()) { i ->
-                    val o = a.getJSONObject(i)
-                    Stage(o.optString("name"), o.optInt("minutes", 5).coerceIn(1, 999), o.optInt("startMin", -1))
-                }
-            } catch (e: Exception) { emptyList() }
-        }
-    }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val slots = mutableMapOf<Int, Slot>()
-    private var mediaPlayer: MediaPlayer? = null
-    private var ringtone: Ringtone? = null
-    private var ringStopJob: Job? = null
-    private var wakeLock: PowerManager.WakeLock? = null
-    private var lastNotif = mutableMapOf<Int, Long>()
-    private var soundEnabled = true
-    private var vibrateEnabled = true
-    private var notificationEnabled = true
-    private var ringtoneType = 0
-    private var ringDurationSec = 30
+          cat > build.gradle.kts <<'BG_EOF'
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          BG_EOF
 
-    override fun onBind(intent: Intent?): IBinder? = null
-    override fun onCreate() { super.onCreate(); createChannels() }
+          cat > app/build.gradle.kts <<'AB_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.looptimer"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.looptimer"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 15
+                  versionName = "8.2"
+              }
+              buildTypes { release { isMinifyEnabled = false } }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
+              implementation("androidx.activity:activity-compose:1.8.2")
+              implementation(platform("androidx.compose:compose-bom:2024.02.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.ui:ui-tooling-preview")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-core")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+              debugImplementation("androidx.compose.ui:ui-tooling")
+          }
+          AB_EOF
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        soundEnabled = Store.loadSound(this)
-        vibrateEnabled = Store.loadVibrate(this)
-        notificationEnabled = Store.loadNotification(this)
-        ringtoneType = Store.loadRingtoneType(this)
-        ringDurationSec = Store.loadRingDuration(this)
-        startForegroundCompat()
+          cat > app/src/main/AndroidManifest.xml <<'MF_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+              <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <application android:allowBackup="true" android:icon="@android:drawable/sym_def_app_icon" android:label="循环提醒" android:supportsRtl="true" android:theme="@style/Theme.LoopTimer">
+                  <activity android:name=".MainActivity" android:exported="true" android:label="循环提醒">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <activity android:name=".RingActivity" android:exported="false"
+                      android:showWhenLocked="true" android:turnScreenOn="true"
+                      android:excludeFromRecents="true" android:launchMode="singleInstance" />
+                  <service android:name=".TimerService" android:exported="false" android:foregroundServiceType="specialUse">
+                      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Interval timer" />
+                  </service>
+                  <receiver android:name=".ReminderReceiver" android:exported="false" />
+                  <receiver android:name=".StageAlarmReceiver" android:exported="false" />
+                  <receiver android:name=".ScheduleReceiver" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="looptimer.action.DAILY_START" />
+                          <action android:name="looptimer.action.DAILY_STOP" />
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          MF_EOF
 
-        if (intent == null || intent.action == A_FORCE_TICK) {
-            if (slots.isEmpty()) restoreFromStore()
-            if (intent?.action == A_FORCE_TICK) {
-                slots.values.forEach { slot ->
-                    if (slot.running) {
-                        if (slot.waiting) {
-                            if (System.currentTimeMillis() >= slot.nextStartAtMs) {
-                                slot.waiting = false; cancelSlotAlarm(slot.kind); startStage(slot.kind, slot.pendingIndex, 0L)
-                            }
-                        } else if (!slot.paused) {
-                            if (System.currentTimeMillis() >= slot.endTime) stageFinished(slot.kind)
-                        }
-                    }
-                }
-            }
-            return START_STICKY
-        }
-        val kind = intent.getIntExtra(EXTRA_KIND, 0)
-        when (intent.action) {
-            A_START -> {
-                stopRingtone()
-                val list = decode(intent.getStringExtra(EXTRA_STAGES))
-                if (list.isEmpty()) return START_STICKY
-                slots[kind]?.tickerJob?.cancel()
-                val slot = Slot(kind, list, intent.getBooleanExtra(EXTRA_LOOP, false))
-                slots[kind] = slot
-                startNewSession(kind)
-                // 立即 emit 确保 UI 收到
-                slots[kind]?.let { emitStateFor(it) }
-            }
-            A_PAUSE -> slots[kind]?.let { if (it.running) doPause(it) }
-            A_RESUME -> slots[kind]?.let { if (it.running) doResume(it) }
-            A_SKIP -> slots[kind]?.let { if (it.running) skip(it) }
-            A_STOP -> slots[kind]?.let { stopSlot(it.kind) }
-            A_STOP_RING -> stopRingtone()
-            A_ADJUST -> {
-                val delta = intent.getLongExtra(EXTRA_DELTA, 0L)
-                slots[kind]?.let { if (it.running && delta != 0L) adjustTime(it, delta) }
-            }
-        }
-        return START_STICKY
-    }
+          cat > app/src/main/res/values/themes.xml <<'TH_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.LoopTimer" parent="android:Theme.Material.Light.NoActionBar" />
+          </resources>
+          TH_EOF
 
-    override fun onDestroy() {
-        slots.values.forEach { it.tickerJob?.cancel() }
-        try { mediaPlayer?.stop(); mediaPlayer?.release() } catch (e: Exception) {}
-        mediaPlayer = null
-        try { ringtone?.stop() } catch (e: Exception) {}
-        scope.cancel(); super.onDestroy()
-    }
+          cat > app/src/main/java/com/example/looptimer/Store.kt <<'ST_EOF'
+          package com.example.looptimer
 
-    private fun persistSlot(slot: Slot) {
-        try {
-            val o = JSONObject()
-            o.put("kind", slot.kind)
-            o.put("index", slot.index)
-            o.put("endTime", slot.endTime)
-            o.put("pausedRemaining", slot.pausedRemaining)
-            o.put("paused", slot.paused)
-            o.put("waiting", slot.waiting)
-            o.put("pendingIndex", slot.pendingIndex)
-            o.put("nextStartAtMs", slot.nextStartAtMs)
-            o.put("running", slot.running)
-            o.put("finished", slot.finished)
-            o.put("loop", slot.loop)
-            o.put("stages", encodeStages(slot.stages))
-            Store.saveSlotState(this, slot.kind, o.toString())
-        } catch (e: Exception) {}
-    }
-    private fun encodeStages(l: List<Stage>): String {
-        val a = JSONArray()
-        l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes).put("startMin", it.startMin)) }
-        return a.toString()
-    }
-    private fun restoreFromStore() {
-        for (k in 0..2) {
-            val raw = Store.loadSlotState(this, k) ?: continue
-            try {
-                val o = JSONObject(raw)
-                if (!o.optBoolean("running", false)) continue
-                val stagesRaw = o.optString("stages", "")
-                val stages = decode(stagesRaw)
-                if (stages.isEmpty()) continue
-                val slot = Slot(k, stages, o.optBoolean("loop", false))
-                slot.index = o.optInt("index", 0)
-                slot.endTime = o.optLong("endTime", 0L)
-                slot.pausedRemaining = o.optLong("pausedRemaining", 0L)
-                slot.paused = o.optBoolean("paused", false)
-                slot.waiting = o.optBoolean("waiting", false)
-                slot.pendingIndex = o.optInt("pendingIndex", -1)
-                slot.nextStartAtMs = o.optLong("nextStartAtMs", 0L)
-                slot.running = true
-                slot.finished = false
-                slots[k] = slot
-                emitStateFor(slot)
-                startTickerFor(slot)
-            } catch (e: Exception) {}
-        }
-    }
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
 
-    private fun adjustTime(slot: Slot, deltaMs: Long) {
-        if (slot.waiting) {
-            slot.nextStartAtMs += deltaMs
-            if (slot.nextStartAtMs < System.currentTimeMillis() + 1000L) slot.nextStartAtMs = System.currentTimeMillis() + 1000L
-            setSlotAlarm(slot.kind, slot.nextStartAtMs)
-        } else if (slot.paused) {
-            slot.pausedRemaining = (slot.pausedRemaining + deltaMs).coerceAtLeast(1000L)
-        } else {
-            slot.endTime = (slot.endTime + deltaMs).coerceAtLeast(System.currentTimeMillis() + 1000L)
-            setSlotAlarm(slot.kind, slot.endTime)
-        }
-        emitStateFor(slot); notifySlot(slot); persistSlot(slot)
-    }
+          data class Stage(val name: String, val minutes: Int, val startMin: Int = -1) {
+              fun key(): String = if (startMin >= 0) "${formatHm(startMin)}-${formatHm(startMin + minutes)}" else ""
+          }
 
-    private fun startNewSession(kind: Int) {
-        val slot = slots[kind] ?: return
-        slot.running = true; slot.paused = false; slot.waiting = false; slot.finished = false
-        if (slot.stages.any { it.startMin >= 0 }) {
-            val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
-            var idx = -1; var elapsedMs = 0L
-            for (i in slot.stages.indices) {
-                val s = slot.stages[i]
-                if (s.startMin < 0) continue
-                if (nowMin >= s.startMin && nowMin < s.startMin + s.minutes) { idx = i; elapsedMs = (nowMin - s.startMin) * 60_000L; break }
-            }
-            if (idx < 0) {
-                val future = slot.stages.indices.filter { slot.stages[it].startMin >= 0 && slot.stages[it].startMin > nowMin }.minByOrNull { slot.stages[it].startMin }
-                if (future != null) startWaiting(kind, future, slot.stages[future])
-                else startStage(kind, 0, 0L)
-            } else startStage(kind, idx, elapsedMs)
-        } else startStage(kind, 0, 0L)
-        emitStateFor(slot)
-    }
-    private fun startStage(kind: Int, i: Int, elapsedMs: Long = 0L) {
-        val slot = slots[kind] ?: return
-        slot.index = i
-        val totalDur = (slot.stages.getOrNull(i)?.minutes ?: 1) * 60_000L
-        val dur = (totalDur - elapsedMs).coerceAtLeast(1_000L)
-        slot.endTime = System.currentTimeMillis() + dur
-        slot.pausedRemaining = dur
-        slot.paused = false; slot.waiting = false; slot.pendingIndex = -1
-        emitStateFor(slot); notifySlot(slot); startTickerFor(slot); setSlotAlarm(kind, slot.endTime)
-        persistSlot(slot)
-    }
-    private fun startWaiting(kind: Int, nextIdx: Int, nextStage: Stage) {
-        val slot = slots[kind] ?: return
-        slot.waiting = true; slot.paused = false; slot.pendingIndex = nextIdx
-        val gap = computeGap(nextStage)
-        slot.nextStartAtMs = System.currentTimeMillis() + gap
-        emitStateFor(slot); notifySlot(slot); setSlotAlarm(kind, slot.nextStartAtMs)
-        persistSlot(slot)
-        startTickerFor(slot)
-    }
-    private fun computeGap(next: Stage): Long {
-        if (next.startMin < 0) return 0L
-        val now = LocalDateTime.now()
-        var target = now.toLocalDate().atTime(next.startMin / 60, next.startMin % 60)
-        if (!target.isAfter(now.plusSeconds(2))) target = target.plusDays(1)
-        return Duration.between(now, target).toMillis().coerceAtLeast(0)
-    }
-    private fun doPause(slot: Slot) {
-        if (slot.paused) return
-        if (slot.waiting) {
-            cancelSlotAlarm(slot.kind)
-            slot.pausedRemaining = (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
-            slot.paused = true; emitStateFor(slot); notifySlot(slot); persistSlot(slot); return
-        }
-        slot.pausedRemaining = (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
-        slot.paused = true; cancelSlotAlarm(slot.kind); emitStateFor(slot); notifySlot(slot); persistSlot(slot)
-    }
-    private fun doResume(slot: Slot) {
-        if (!slot.paused) return
-        slot.paused = false
-        if (slot.waiting) {
-            slot.nextStartAtMs = System.currentTimeMillis() + slot.pausedRemaining
-            emitStateFor(slot); notifySlot(slot); setSlotAlarm(slot.kind, slot.nextStartAtMs)
-        } else {
-            slot.endTime = System.currentTimeMillis() + slot.pausedRemaining
-            emitStateFor(slot); notifySlot(slot); setSlotAlarm(slot.kind, slot.endTime)
-        }
-        persistSlot(slot)
-    }
-    private fun skip(slot: Slot) {
-        if (slot.waiting) { cancelSlotAlarm(slot.kind); slot.waiting = false; slot.paused = false; startStage(slot.kind, slot.pendingIndex, 0L); return }
-        val n = slot.index + 1
-        when { n < slot.stages.size -> startStage(slot.kind, n, 0L); slot.loop -> startStage(slot.kind, 0, 0L); else -> finishSlot(slot.kind) }
-    }
-    private fun stageFinished(kind: Int) {
-        val slot = slots[kind] ?: return
-        cancelSlotAlarm(kind); playAlarm(kind)
-        val nextIdx = when { slot.index + 1 < slot.stages.size -> slot.index + 1; slot.loop -> 0; else -> -1 }
-        if (nextIdx < 0) { finishSlot(kind); return }
-        val next = slot.stages[nextIdx]
-        val gap = computeGap(next)
-        if (gap > 4 * 3600_000L) { finishSlot(kind); return }
-        if (gap > 30_000) startWaiting(kind, nextIdx, next) else startStage(kind, nextIdx, 0L)
-    }
-    private fun finishSlot(kind: Int) {
-        val slot = slots[kind] ?: return
-        cancelSlotAlarm(kind)
-        slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = true
-        slot.tickerJob?.cancel(); slot.tickerJob = null
-        _state.value = _state.value + (kind to SlotStatus(kind = kind, finished = true, ringing = _state.value[kind]?.ringing ?: false))
-        if (notificationEnabled) NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
-        Store.clearSlotState(this, kind)
-        if (slots.values.none { it.running }) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
-    }
-    private fun stopSlot(kind: Int) {
-        val slot = slots[kind] ?: return
-        cancelSlotAlarm(kind)
-        slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = false
-        slot.tickerJob?.cancel(); slot.tickerJob = null
-        slots.remove(kind)
-        _state.value = _state.value - kind
-        NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
-        Store.clearSlotState(this, kind)
-        if (slots.values.none { it.running }) {
-            stopRingtone()
-            stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
-        }
-    }
-    private fun setSlotAlarm(kind: Int, triggerAt: Long) {
-        val am = getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getBroadcast(this, 300 + kind, Intent(this, StageAlarmReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-                else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-            } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-        } catch (e: Exception) {}
-    }
-    private fun cancelSlotAlarm(kind: Int) {
-        val am = getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getBroadcast(this, 300 + kind, Intent(this, StageAlarmReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        try { am.cancel(pi) } catch (e: Exception) {}
-    }
-    private fun stopRingtone() {
-        try { mediaPlayer?.stop() } catch (e: Exception) {}
-        try { mediaPlayer?.release() } catch (e: Exception) {}
-        mediaPlayer = null
-        try { ringtone?.stop() } catch (e: Exception) {}
-        ringtone = null; ringStopJob?.cancel(); ringStopJob = null
-        try { wakeLock?.release() } catch (e: Exception) {}
-        wakeLock = null
-        _state.value = _state.value.mapValues { it.value.copy(ringing = false) }
-        NotificationManagerCompat.from(this).cancel(RING_ID)
-        if (slots.values.none { it.running }) {
-            stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
-        }
-    }
-    private fun startTickerFor(slot: Slot) {
-        if (slot.tickerJob?.isActive == true) return
-        slot.tickerJob = scope.launch {
-            while (isActive && slot.running) {
-                when {
-                    slot.waiting -> {
-                        val r = (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
-                        if (r <= 0) { slot.waiting = false; cancelSlotAlarm(slot.kind); startStage(slot.kind, slot.pendingIndex, 0L) }
-                        else { emitStateFor(slot); maybeUpdateNotif(slot) }
-                    }
-                    slot.paused -> emitStateFor(slot)
-                    else -> {
-                        val r = (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
-                        if (r <= 0) stageFinished(slot.kind) else { emitStateFor(slot); maybeUpdateNotif(slot) }
-                    }
-                }
-                delay(200)
-            }
-        }
-    }
-    private fun emitStateFor(slot: Slot) {
-        val current = slot.stages.getOrNull(slot.index)
-        val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex) else null
-        val remaining = when {
-            slot.waiting -> (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
-            slot.paused -> slot.pausedRemaining
-            else -> (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
-        }
-        val newStatus = SlotStatus(
-            kind = slot.kind, running = slot.running,
-            paused = slot.paused || slot.waiting, waiting = slot.waiting,
-            ringing = _state.value[slot.kind]?.ringing ?: false,
-            stageName = current?.name ?: "", nextStageName = next?.name ?: "",
-            stageIndex = slot.index, stageCount = slot.stages.size, remainingMs = remaining,
-            stageDurationMs = (next ?: current)?.let { it.minutes * 60_000L } ?: 0L, loop = slot.loop
-        )
-        _state.value = _state.value + (slot.kind to newStatus)
-    }
-    private fun tasksForStage(key: String): List<Task> {
-        if (key.isBlank()) return emptyList()
-        return Store.loadTasks(this).filter { it.stageKey == key && !it.done }
-    }
+          data class Task(
+              val id: Long, val title: String, val done: Boolean = false,
+              val remindAt: Long = 0L, val stageKey: String = "", val note: String = "",
+              val remindSound: Boolean = true,
+              val remindVibrate: Boolean = true,
+              val remindNotification: Boolean = true,
+              val remindRingtoneType: Int = 0,
+              val remindRingDuration: Int = 30
+          )
 
-    private fun playAlarm(kind: Int) {
-        _state.value = _state.value + (kind to (_state.value[kind]?.copy(ringing = true) ?: SlotStatus(kind = kind, ringing = true)))
-        try { wakeLock?.release() } catch (e: Exception) {}
-        try {
-            val pm = getSystemService(PowerManager::class.java)
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LoopTimer::Alarm")
-            wakeLock?.acquire(180_000L)
-        } catch (e: Exception) {}
+          object Store {
+              private const val PREF = "loop_timer"
+              private fun sp(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-        if (soundEnabled) {
-            try {
-                mediaPlayer?.release()
-                val type = if (ringtoneType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
-                var uri = RingtoneManager.getDefaultUri(type)
-                if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                if (uri != null) {
-                    val attrs = AudioAttributes.Builder()
-                        .setUsage(if (ringtoneType == 1) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
-                    mediaPlayer = MediaPlayer().apply {
-                        setAudioAttributes(attrs)
-                        setDataSource(applicationContext, uri)
-                        isLooping = true
-                        prepare()
-                        start()
-                    }
-                }
-            } catch (e: Exception) {
-                try {
-                    ringtone?.stop()
-                    val type = if (ringtoneType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
-                    val uri = RingtoneManager.getDefaultUri(type) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                    ringtone = RingtoneManager.getRingtone(applicationContext, uri)?.apply {
-                        audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
-                        play()
-                    }
-                } catch (t: Throwable) {}
-            }
-        }
+              fun loadStages(c: Context): List<Stage> {
+                  val raw = sp(c).getString("stages", null) ?: return emptyList()
+                  return try {
+                      val a = JSONArray(raw)
+                      List(a.length()) { i ->
+                          val o = a.getJSONObject(i)
+                          Stage(o.optString("name", "阶段"), o.optInt("minutes", 5).coerceIn(1, 999), o.optInt("startMin", -1))
+                      }
+                  } catch (e: Exception) { emptyList() }
+              }
+              fun saveStages(c: Context, l: List<Stage>) {
+                  val a = JSONArray()
+                  l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes).put("startMin", it.startMin)) }
+                  sp(c).edit().putString("stages", a.toString()).apply()
+              }
 
-        if (vibrateEnabled) {
-            try {
-                val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
-                } else {
-                    @Suppress("DEPRECATION")
-                    getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(pattern, -1))
-                }
-            } catch (e: Exception) {}
-        }
+              fun loadLoopStages(c: Context): List<Stage> {
+                  val raw = sp(c).getString("loop_stages", null) ?: return defaultLoopStages()
+                  return try {
+                      val a = JSONArray(raw)
+                      if (a.length() == 0) defaultLoopStages()
+                      else List(a.length()) { i ->
+                          val o = a.getJSONObject(i)
+                          Stage(o.optString("name", "阶段"), o.optInt("minutes", 5).coerceIn(1, 999), -1)
+                      }
+                  } catch (e: Exception) { defaultLoopStages() }
+              }
+              fun saveLoopStages(c: Context, l: List<Stage>) {
+                  val a = JSONArray()
+                  l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes)) }
+                  sp(c).edit().putString("loop_stages", a.toString()).apply()
+              }
+              private fun defaultLoopStages() = listOf(Stage("工作", 30), Stage("休息", 5))
 
-        if (notificationEnabled) showRingNotification(kind)
+              fun loadLastTemplate(c: Context): List<Stage> {
+                  val raw = sp(c).getString("last_template", null) ?: return emptyList()
+                  return try {
+                      val a = JSONArray(raw)
+                      List(a.length()) { i ->
+                          val o = a.getJSONObject(i)
+                          Stage(o.optString("name"), o.optInt("minutes", 10), -1)
+                      }
+                  } catch (e: Exception) { emptyList() }
+              }
+              fun saveLastTemplate(c: Context, l: List<Stage>) {
+                  val a = JSONArray()
+                  l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes)) }
+                  sp(c).edit().putString("last_template", a.toString()).apply()
+              }
 
-        ringStopJob?.cancel()
-        if (ringDurationSec > 0) {
-            ringStopJob = scope.launch {
-                delay(ringDurationSec * 1000L)
-                stopRingtone()
-            }
-        }
-    }
-    private fun showRingNotification(kind: Int) {
-        val slot = slots[kind] ?: return
-        val current = slot.stages.getOrNull(slot.index)
-        val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex)
-                   else slot.stages.getOrNull(slot.index + 1) ?: if (slot.loop) slot.stages.firstOrNull() else null
-        val stopPi = PendingIntent.getService(this, 202 + kind, Intent(this, TimerService::class.java).setAction(A_STOP_RING), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val ringIntent = Intent(this, RingActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val ringPi = PendingIntent.getActivity(this, 400 + kind, ringIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val stageTasks = tasksForStage(current?.key() ?: "")
-        val taskText = if (stageTasks.isNotEmpty()) "\n本阶段待办：" + stageTasks.joinToString("；") { it.title } else ""
-        val n = NotificationCompat.Builder(this, RING_CH)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("⏰ ${current?.name ?: "阶段"} 结束")
-            .setContentText("下一阶段：${next?.name ?: "结束"}$taskText")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("下一阶段：${next?.name ?: "结束"}$taskText"))
-            .setContentIntent(ringPi)
-            .setFullScreenIntent(ringPi, true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setAutoCancel(false).addAction(android.R.drawable.ic_media_pause, "关闭铃声", stopPi)
-            .setPriority(NotificationCompat.PRIORITY_MAX).setSilent(true).setOngoing(true).build()
-        NotificationManagerCompat.from(this).notify(RING_ID, n)
-    }
-    private fun createChannels() {
-        val mgr = getSystemService(NotificationManager::class.java)
-        if (mgr.getNotificationChannel(CH_FG) == null) {
-            mgr.createNotificationChannel(NotificationChannel(CH_FG, "前台服务", NotificationManager.IMPORTANCE_LOW).apply {
-                setSound(null, null); enableVibration(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            })
-        }
-        if (mgr.getNotificationChannel(CH_PROGRESS) == null) {
-            mgr.createNotificationChannel(NotificationChannel(CH_PROGRESS, "计时进度", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                setSound(null, null); enableVibration(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            })
-        }
-        if (mgr.getNotificationChannel(RING_CH) == null) {
-            mgr.createNotificationChannel(NotificationChannel(RING_CH, "响铃提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                setSound(null, null); enableVibration(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            })
-        }
-    }
-    private fun startForegroundCompat() {
-        val n = buildSummaryNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        else startForeground(FG_ID, n)
-    }
-    private fun notifySlot(slot: Slot) {
-        if (!notificationEnabled) return
-        if (!slot.running) {
-            NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + slot.kind)
-            return
-        }
-        val st = _state.value[slot.kind] ?: return
-        val r = st.remainingMs
-        val title = when {
-            st.waiting -> "[${kindName(slot.kind)}] 等待 · ${formatMs(r)}"
-            st.paused -> "[${kindName(slot.kind)}] 已暂停 · ${formatMs(r)}"
-            else -> "[${kindName(slot.kind)}] ${st.stageName} · ${formatMs(r)}"
-        }
-        val text = if (st.waiting) "下一阶段：${st.nextStageName}（${formatMs(r)}后）"
-                   else "第 ${st.stageIndex + 1}/${st.stageCount} 段"
-        val n = NotificationCompat.Builder(this, CH_PROGRESS)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(title).setContentText(text)
-            .setContentIntent(contentPi())
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setCategory(NotificationCompat.CATEGORY_STOPWATCH).build()
-        try { NotificationManagerCompat.from(this).notify(BASE_NOTIF_ID + slot.kind, n) } catch (e: Exception) {}
-    }
-    private fun maybeUpdateNotif(slot: Slot) {
-        val now = System.currentTimeMillis()
-        if (now - (lastNotif[slot.kind] ?: 0L) >= 900) {
-            lastNotif[slot.kind] = now
-            notifySlot(slot)
-        }
-    }
-    private fun buildSummaryNotification(): Notification {
-        val activeKinds = slots.values.filter { it.running }.map { kindName(it.kind) }
-        val text = if (activeKinds.isEmpty()) "无活跃计时" else activeKinds.joinToString(" / ")
-        return NotificationCompat.Builder(this, CH_FG)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("循环提醒").setContentText(text)
-            .setContentIntent(contentPi())
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_STOPWATCH).build()
-    }
-    private fun contentPi(): PendingIntent {
-        return PendingIntent.getActivity(this, 0,
-            Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    }
-    private fun kindName(kind: Int) = when (kind) { 0 -> "循环"; 1 -> "自由"; else -> "表单" }
-}
+              fun loadLoop(c: Context) = sp(c).getBoolean("loop", true)
+              fun saveLoop(c: Context, v: Boolean) = sp(c).edit().putBoolean("loop", v).apply()
+              fun loadMode(c: Context) = sp(c).getInt("mode", 0)
+              fun saveMode(c: Context, v: Int) = sp(c).edit().putInt("mode", v).apply()
+              fun loadFree(c: Context) = sp(c).getInt("free", 25)
+              fun saveFree(c: Context, v: Int) = sp(c).edit().putInt("free", v).apply()
+              fun loadSound(c: Context) = sp(c).getBoolean("sound", true)
+              fun saveSound(c: Context, v: Boolean) = sp(c).edit().putBoolean("sound", v).apply()
+              fun loadVibrate(c: Context) = sp(c).getBoolean("vibrate", true)
+              fun saveVibrate(c: Context, v: Boolean) = sp(c).edit().putBoolean("vibrate", v).apply()
+              fun loadNotification(c: Context) = sp(c).getBoolean("notification", true)
+              fun saveNotification(c: Context, v: Boolean) = sp(c).edit().putBoolean("notification", v).apply()
+              fun loadRingtoneType(c: Context) = sp(c).getInt("ringtone_type", 0)
+              fun saveRingtoneType(c: Context, v: Int) = sp(c).edit().putInt("ringtone_type", v).apply()
+              fun loadRingDuration(c: Context) = sp(c).getInt("ring_duration", 30)
+              fun saveRingDuration(c: Context, v: Int) = sp(c).edit().putInt("ring_duration", v).apply()
+              fun loadScheduleEnabled(c: Context) = sp(c).getBoolean("schedule_enabled", false)
+              fun saveScheduleEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean("schedule_enabled", v).apply()
+
+              fun loadTasks(c: Context): List<Task> {
+                  val raw = sp(c).getString("tasks", null) ?: return emptyList()
+                  return try {
+                      val a = JSONArray(raw)
+                      List(a.length()) { i ->
+                          val o = a.getJSONObject(i)
+                          Task(o.optLong("id"), o.optString("title"), o.optBoolean("done"),
+                              o.optLong("remindAt", 0L), o.optString("stageKey", ""), o.optString("note", ""),
+                              o.optBoolean("remindSound", true),
+                              o.optBoolean("remindVibrate", true),
+                              o.optBoolean("remindNotification", true),
+                              o.optInt("remindRingtoneType", 0),
+                              o.optInt("remindRingDuration", 30))
+                      }
+                  } catch (e: Exception) { emptyList() }
+              }
+              fun saveTasks(c: Context, l: List<Task>) {
+                  val a = JSONArray()
+                  l.forEach {
+                      a.put(JSONObject().put("id", it.id).put("title", it.title).put("done", it.done)
+                          .put("remindAt", it.remindAt).put("stageKey", it.stageKey).put("note", it.note)
+                          .put("remindSound", it.remindSound).put("remindVibrate", it.remindVibrate)
+                          .put("remindNotification", it.remindNotification)
+                          .put("remindRingtoneType", it.remindRingtoneType)
+                          .put("remindRingDuration", it.remindRingDuration))
+                  }
+                  sp(c).edit().putString("tasks", a.toString()).apply()
+              }
+
+              fun saveSlotState(c: Context, kind: Int, json: String) = sp(c).edit().putString("slot_$kind", json).apply()
+              fun loadSlotState(c: Context, kind: Int): String? = sp(c).getString("slot_$kind", null)
+              fun clearSlotState(c: Context, kind: Int) = sp(c).edit().remove("slot_$kind").apply()
+          }
+
+          fun formatMs(ms: Long): String {
+              val sec = (ms.coerceAtLeast(0) + 999) / 1000
+              return "%02d:%02d".format(sec / 60, sec % 60)
+          }
+          fun formatHm(min: Int): String = "%02d:%02d".format(min / 60, min % 60)
+          fun parseHm(s: String): Int? {
+              val parts = s.trim().split(":")
+              if (parts.size != 2) return null
+              val h = parts[0].toIntOrNull() ?: return null
+              val m = parts[1].toIntOrNull() ?: return null
+              if (h !in 0..23 || m !in 0..59) return null
+              return h * 60 + m
+          }
+          ST_EOF
+
+          cat > app/src/main/java/com/example/looptimer/Lunar.kt <<'LU_EOF'
+          package com.example.looptimer
+
+          import java.time.LocalDate
+          import java.time.temporal.ChronoUnit
+
+          data class LunarDate(val year: Int, val month: Int, val day: Int, val isLeap: Boolean)
+
+          object Lunar {
+              private val lunarInfo = longArrayOf(
+                  0x04bd8,0x04ae0,0x0a570,0x054d5,0x0d260,0x0d950,0x16554,0x056a0,0x09ad0,0x055d2,
+                  0x04ae0,0x0a5b6,0x0a4d0,0x0d250,0x1d255,0x0b540,0x0d6a0,0x0ada2,0x095b0,0x14977,
+                  0x04970,0x0a4b0,0x0b4b5,0x06a50,0x06d40,0x1ab54,0x02b60,0x09570,0x052f2,0x04970,
+                  0x06566,0x0d4a0,0x0ea50,0x06e95,0x05ad0,0x02b60,0x186e3,0x092e0,0x1c8d7,0x0c950,
+                  0x0d4a0,0x1d8a6,0x0b550,0x056a0,0x1a5b4,0x025d0,0x092d0,0x0d2b2,0x0a950,0x0b557,
+                  0x06ca0,0x0b550,0x15355,0x04da0,0x0a5b0,0x14573,0x052b0,0x0a9a8,0x0e950,0x06aa0,
+                  0x0aea6,0x0ab50,0x04b60,0x0aae4,0x0a570,0x05260,0x0f263,0x0d950,0x05b57,0x056a0,
+                  0x096d0,0x04dd5,0x04ad0,0x0a4d0,0x0d4d4,0x0d250,0x0d558,0x0b540,0x0b6a0,0x195a6,
+                  0x095b0,0x049b0,0x0a974,0x0a4b0,0x0b27a,0x06a50,0x06d40,0x0af46,0x0ab60,0x09570,
+                  0x04af5,0x04970,0x064b0,0x074a3,0x0ea50,0x06b58,0x055c0,0x0ab60,0x096d5,0x092e0,
+                  0x0c960,0x0d954,0x0d4a0,0x0da50,0x07552,0x056a0,0x0abb7,0x025d0,0x092d0,0x0cab5,
+                  0x0a950,0x0b4a0,0x0baa4,0x0ad50,0x055d9,0x04ba0,0x0a5b0,0x15176,0x052b0,0x0a930,
+                  0x07954,0x06aa0,0x0ad50,0x05b52,0x04b60,0x0a6e6,0x0a4e0,0x0d260,0x0ea65,0x0d530,
+                  0x05aa0,0x076a3,0x096d0,0x04afb,0x04ad0,0x0a4d0,0x1d0b6,0x0d250,0x0d520,0x0dd45,
+                  0x0b5a0,0x056d0,0x055b2,0x049b0,0x0a577,0x0a4b0,0x0aa50,0x1b255,0x06d20,0x0ada0,
+                  0x14b63,0x09370,0x049f8,0x04970,0x064b0,0x168a6,0x0ea50,0x06b20,0x1a6c4,0x0aae0,
+                  0x092e0,0x0d2e3,0x0c960,0x0d557,0x0d4a0,0x0da50,0x05d55,0x056a0,0x0a6d0,0x055d4,
+                  0x052d0,0x0a9b8,0x0a950,0x0b4a0,0x0b6a6,0x0ad50,0x055a0,0x0aba4,0x0a5b0,0x052b0,
+                  0x0b273,0x06930,0x07337,0x06aa0,0x0ad50,0x14b55,0x04b60,0x0a570,0x054e4,0x0d160,
+                  0x0e968,0x0d520,0x0daa0,0x16aa6,0x056d0,0x04ae0,0x0a9d4,0x0a2d0,0x0d150,0x0f252,
+                  0x0d520
+              )
+              private fun yearDays(y: Int): Int {
+                  var sum = 348; var i = 0x8000
+                  while (i > 0x8) { if (lunarInfo[y - 1900] and i.toLong() != 0L) sum++; i = i shr 1 }
+                  return sum + leapDays(y)
+              }
+              private fun leapMonth(y: Int): Int = (lunarInfo[y - 1900] and 0xf).toInt()
+              private fun leapDays(y: Int): Int {
+                  if (leapMonth(y) == 0) return 0
+                  return if (lunarInfo[y - 1900] and 0x10000L != 0L) 30 else 29
+              }
+              private fun monthDays(y: Int, m: Int): Int =
+                  if (lunarInfo[y - 1900] and (0x10000L shr m) != 0L) 30 else 29
+
+              fun fromSolar(date: LocalDate): LunarDate {
+                  val base = LocalDate.of(1900, 1, 31)
+                  val offset = ChronoUnit.DAYS.between(base, date).toInt()
+                  if (offset < 0) return LunarDate(date.year, date.monthValue, date.dayOfMonth, false)
+                  var remain = offset; var year = 1900
+                  while (year < 2100) {
+                      val yd = yearDays(year)
+                      if (remain < yd) break
+                      remain -= yd; year++
+                  }
+                  val leap = leapMonth(year); var isLeap = false; var month = 1
+                  while (month <= 12) {
+                      val md: Int
+                      if (leap > 0 && month == leap + 1 && !isLeap) { md = leapDays(year); isLeap = true; month-- }
+                      else md = monthDays(year, month)
+                      if (remain < md) break
+                      remain -= md
+                      if (isLeap && month == leap + 1) isLeap = false
+                      month++
+                  }
+                  return LunarDate(year, month, remain + 1, isLeap)
+              }
+
+              private val dayNames = arrayOf(
+                  "初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
+                  "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
+                  "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"
+              )
+              private val monthNames = arrayOf("正","二","三","四","五","六","七","八","九","十","冬","腊")
+
+              fun dayName(d: Int): String = if (d in 1..30) dayNames[d - 1] else ""
+              fun monthName(m: Int, leap: Boolean): String {
+                  val base = if (m in 1..12) monthNames[m - 1] + "月" else ""
+                  return if (leap) "闰$base" else base
+              }
+
+              private val specialMap: Map<Int, String> = mapOf(
+                  101 to "元", 110 to "警", 214 to "情", 305 to "雷", 308 to "妇", 312 to "树",
+                  315 to "消", 401 to "愚", 422 to "球", 501 to "劳", 504 to "青", 512 to "护",
+                  518 to "博", 520 to "白", 521 to "白", 525 to "心", 531 to "烟", 601 to "童",
+                  605 to "环", 606 to "眼", 626 to "毒", 701 to "党", 707 to "抗", 801 to "军",
+                  808 to "健", 903 to "胜", 910 to "师", 920 to "牙", 1001 to "国", 1010 to "神",
+                  1016 to "粮", 1024 to "程", 1108 to "记", 1109 to "消", 1111 to "11",
+                  1201 to "艾", 1203 to "残", 1204 to "宪", 1213 to "祭", 1224 to "平", 1225 to "圣"
+              )
+              private val specialFullMap: Map<Int, String> = mapOf(
+                  101 to "元旦", 110 to "警察节", 214 to "情人节", 305 to "学雷锋日",
+                  308 to "妇女节", 312 to "植树节", 315 to "消费者日", 401 to "愚人节",
+                  422 to "地球日", 501 to "劳动节", 504 to "青年节", 512 to "护士节",
+                  518 to "博物馆日", 520 to "表白日", 521 to "表白日", 525 to "心理健康节",
+                  531 to "无烟日", 601 to "儿童节", 605 to "环境日", 606 to "爱眼日",
+                  626 to "禁毒日", 701 to "建党节", 707 to "抗战纪念日", 801 to "建军节",
+                  808 to "全民健身日", 903 to "抗战胜利日", 910 to "教师节", 920 to "爱牙日",
+                  1001 to "国庆节", 1010 to "精神卫生日", 1016 to "粮食日", 1024 to "程序员节",
+                  1108 to "记者节", 1109 to "消防日", 1111 to "双十一", 1201 to "艾滋病日",
+                  1203 to "残疾人日", 1204 to "宪法日", 1213 to "公祭日", 1224 to "平安夜",
+                  1225 to "圣诞节"
+              )
+              fun specialShort(d: LocalDate): String? = specialMap[d.monthValue * 100 + d.dayOfMonth]
+              fun specialOf(d: LocalDate): String? = specialFullMap[d.monthValue * 100 + d.dayOfMonth]
+
+              fun lunarFestivalShort(l: LunarDate): String? = when {
+                  l.isLeap -> null
+                  l.month == 1 && l.day == 1 -> "春"
+                  l.month == 1 && l.day == 15 -> "宵"
+                  l.month == 2 && l.day == 2 -> "龙"
+                  l.month == 5 && l.day == 5 -> "端"
+                  l.month == 7 && l.day == 7 -> "夕"
+                  l.month == 7 && l.day == 15 -> "元"
+                  l.month == 8 && l.day == 15 -> "中"
+                  l.month == 9 && l.day == 9 -> "重"
+                  l.month == 12 && l.day == 8 -> "腊"
+                  l.month == 12 && l.day == 23 -> "小"
+                  else -> null
+              }
+              fun lunarFestivalFull(l: LunarDate): String? = when {
+                  l.isLeap -> null
+                  l.month == 1 && l.day == 1 -> "春节"
+                  l.month == 1 && l.day == 15 -> "元宵节"
+                  l.month == 2 && l.day == 2 -> "龙抬头"
+                  l.month == 5 && l.day == 5 -> "端午节"
+                  l.month == 7 && l.day == 7 -> "七夕节"
+                  l.month == 7 && l.day == 15 -> "中元节"
+                  l.month == 8 && l.day == 15 -> "中秋节"
+                  l.month == 9 && l.day == 9 -> "重阳节"
+                  l.month == 12 && l.day == 8 -> "腊八节"
+                  l.month == 12 && l.day == 23 -> "小年"
+                  else -> null
+              }
+
+              fun legalHoliday(d: LocalDate): String? {
+                  val md = d.monthValue * 100 + d.dayOfMonth
+                  return when (md) {
+                      101 -> "元旦"; 501 -> "劳动节"; 1001,1002,1003 -> "国庆"
+                      else -> null
+                  }
+              }
+
+              fun dayShortLabel(d: LocalDate): String {
+                  specialShort(d)?.let { return it }
+                  val l = fromSolar(d)
+                  lunarFestivalShort(l)?.let { return it }
+                  if (l.day == 1) return if (l.month in 1..12) monthNames[l.month - 1] else ""
+                  return dayName(l.day)
+              }
+              fun lunarText(date: LocalDate): String {
+                  val l = fromSolar(date)
+                  return "${l.year}年${monthName(l.month, l.isLeap)}${dayName(l.day)}"
+              }
+              fun workMark(d: LocalDate): String {
+                  val wd = d.dayOfWeek.value
+                  if (legalHoliday(d) != null) return "休"
+                  return if (wd == 6 || wd == 7) "休" else "工"
+              }
+          }
+          LU_EOF
+
+          cat > app/src/main/java/com/example/looptimer/ReminderReceiver.kt <<'RR_EOF'
+          package com.example.looptimer
+
+          import android.Manifest
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.AudioAttributes
+          import android.media.MediaPlayer
+          import android.media.RingtoneManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.VibrationEffect
+          import android.os.Vibrator
+          import android.os.VibratorManager
+          import androidx.core.app.NotificationCompat
+          import androidx.core.app.NotificationManagerCompat
+          import androidx.core.content.ContextCompat
+
+          class ReminderReceiver : BroadcastReceiver() {
+              override fun onReceive(ctx: Context, intent: Intent) {
+                  val id = intent.getIntExtra("id", 1)
+                  val title = intent.getStringExtra("title") ?: "提醒"
+
+                  val task = Store.loadTasks(ctx).find { it.id == id.toLong() }
+                  val soundEnabled = task?.remindSound ?: Store.loadSound(ctx)
+                  val vibrateEnabled = task?.remindVibrate ?: Store.loadVibrate(ctx)
+                  val notificationEnabled = task?.remindNotification ?: Store.loadNotification(ctx)
+                  val ringtoneType = task?.remindRingtoneType ?: Store.loadRingtoneType(ctx)
+                  val ringDuration = task?.remindRingDuration ?: Store.loadRingDuration(ctx)
+
+                  val channel = "reminder_channel_v2"
+                  val mgr = ctx.getSystemService(NotificationManager::class.java)
+                  if (mgr.getNotificationChannel(channel) == null) {
+                      mgr.createNotificationChannel(NotificationChannel(channel, "待办提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                          setSound(null, null)
+                          lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                      })
+                  }
+                  val pi = PendingIntent.getActivity(ctx, id,
+                      Intent(ctx, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  if (notificationEnabled) {
+                      val n = NotificationCompat.Builder(ctx, channel)
+                          .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                          .setContentTitle("⏰ $title").setContentText("时间到了！")
+                          .setContentIntent(pi).setAutoCancel(true)
+                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                          .setPriority(NotificationCompat.PRIORITY_HIGH).setSilent(true).build()
+                      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                          ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                          NotificationManagerCompat.from(ctx).notify(id, n)
+                      }
+                  }
+
+                  if (soundEnabled) {
+                      try {
+                          val type = if (ringtoneType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
+                          val uri = RingtoneManager.getDefaultUri(type)
+                              ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                              ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                          if (uri != null) {
+                              val mp = MediaPlayer().apply {
+                                  setAudioAttributes(AudioAttributes.Builder()
+                                      .setUsage(if (ringtoneType == 1) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
+                                      .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                                  setDataSource(ctx, uri)
+                                  isLooping = false
+                                  prepare()
+                                  start()
+                              }
+                              val pendingResult = goAsync()
+                              val dur = if (ringDuration <= 0) 30 else ringDuration.coerceAtMost(30)
+                              Handler(Looper.getMainLooper()).postDelayed({
+                                  try { mp.stop(); mp.release() } catch (e: Exception) {}
+                                  pendingResult.finish()
+                              }, dur * 1000L)
+                          }
+                      } catch (e: Exception) {}
+                  }
+
+                  if (vibrateEnabled) {
+                      try {
+                          val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                              ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                          } else {
+                              @Suppress("DEPRECATION")
+                              ctx.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                          }
+                      } catch (e: Exception) {}
+                  }
+              }
+          }
+          RR_EOF
+
+          cat > app/src/main/java/com/example/looptimer/StageAlarmReceiver.kt <<'SA_EOF'
+          package com.example.looptimer
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import androidx.core.content.ContextCompat
+
+          class StageAlarmReceiver : BroadcastReceiver() {
+              override fun onReceive(ctx: Context, intent: Intent) {
+                  try {
+                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).setAction(TimerService.A_FORCE_TICK))
+                  } catch (e: Exception) {
+                      try { ctx.startService(Intent(ctx, TimerService::class.java).setAction(TimerService.A_FORCE_TICK)) } catch (t: Throwable) {}
+                  }
+              }
+          }
+          SA_EOF
+
+          cat > app/src/main/java/com/example/looptimer/ScheduleReceiver.kt <<'SR_EOF'
+          package com.example.looptimer
+
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import java.util.Calendar
+
+          class ScheduleReceiver : BroadcastReceiver() {
+              companion object {
+                  const val ACTION_DAILY_START = "looptimer.action.DAILY_START"
+                  const val ACTION_DAILY_STOP = "looptimer.action.DAILY_STOP"
+                  fun scheduleNext(ctx: Context) {
+                      val timed = Store.loadStages(ctx).filter { it.startMin >= 0 }
+                      if (timed.isEmpty()) return
+                      setAlarmAt(ctx, timed.minOf { it.startMin }, ACTION_DAILY_START, 100)
+                      setAlarmAt(ctx, timed.maxOf { it.startMin + it.minutes }, ACTION_DAILY_STOP, 101)
+                  }
+                  fun cancel(ctx: Context) {
+                      val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+                      listOf(100 to ACTION_DAILY_START, 101 to ACTION_DAILY_STOP).forEach { (id, action) ->
+                          am.cancel(PendingIntent.getBroadcast(ctx, id, Intent(ctx, ScheduleReceiver::class.java).setAction(action),
+                              PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                      }
+                  }
+                  private fun setAlarmAt(ctx: Context, minuteOfDay: Int, action: String, reqCode: Int) {
+                      val cal = Calendar.getInstance().apply {
+                          set(Calendar.HOUR_OF_DAY, minuteOfDay / 60); set(Calendar.MINUTE, minuteOfDay % 60)
+                          set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                          if (timeInMillis <= System.currentTimeMillis() + 5_000) add(Calendar.DAY_OF_YEAR, 1)
+                      }
+                      val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+                      val pi = PendingIntent.getBroadcast(ctx, reqCode, Intent(ctx, ScheduleReceiver::class.java).setAction(action),
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                              if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                              else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                          } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                      } catch (e: Exception) {}
+                  }
+              }
+              override fun onReceive(ctx: Context, intent: Intent) {
+                  when (intent.action) {
+                      ACTION_DAILY_START -> {
+                          if (Store.loadScheduleEnabled(ctx)) {
+                              val stages = Store.loadStages(ctx)
+                              if (stages.isNotEmpty()) TimerService.start(ctx, 2, stages, false)
+                          }
+                          scheduleNext(ctx)
+                      }
+                      ACTION_DAILY_STOP -> { TimerService.stop(ctx, 2); scheduleNext(ctx) }
+                      Intent.ACTION_BOOT_COMPLETED -> if (Store.loadScheduleEnabled(ctx)) scheduleNext(ctx)
+                  }
+              }
+          }
+          SR_EOF
+
+          cat > app/src/main/java/com/example/looptimer/TimerService.kt <<'TS_EOF'
+          package com.example.looptimer
+
+          import android.app.AlarmManager
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.media.AudioAttributes
+          import android.media.MediaPlayer
+          import android.media.Ringtone
+          import android.media.RingtoneManager
+          import android.os.Build
+          import android.os.IBinder
+          import android.os.PowerManager
+          import android.os.VibrationEffect
+          import android.os.Vibrator
+          import android.os.VibratorManager
+          import androidx.core.app.NotificationCompat
+          import androidx.core.app.NotificationManagerCompat
+          import androidx.core.content.ContextCompat
+          import kotlinx.coroutines.*
+          import kotlinx.coroutines.flow.MutableStateFlow
+          import kotlinx.coroutines.flow.asStateFlow
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.time.Duration
+          import java.time.LocalDateTime
+          import java.time.LocalTime
+
+          data class SlotStatus(
+              val kind: Int = 0,
+              val running: Boolean = false, val paused: Boolean = false, val waiting: Boolean = false,
+              val ringing: Boolean = false, val stageName: String = "", val nextStageName: String = "",
+              val stageIndex: Int = 0, val stageCount: Int = 0, val remainingMs: Long = 0L,
+              val stageDurationMs: Long = 0L, val loop: Boolean = false, val finished: Boolean = false
+          )
+
+          class Slot(val kind: Int, val stages: List<Stage>, val loop: Boolean) {
+              var index = 0
+              var endTime = 0L
+              var pausedRemaining = 0L
+              var paused = false
+              var waiting = false
+              var pendingIndex = -1
+              var nextStartAtMs = 0L
+              var running = false
+              var finished = false
+              var tickerJob: Job? = null
+          }
+
+          class TimerService : Service() {
+              companion object {
+                  const val A_START = "looptimer.action.START"
+                  const val A_PAUSE = "looptimer.action.PAUSE"
+                  const val A_RESUME = "looptimer.action.RESUME"
+                  const val A_SKIP = "looptimer.action.SKIP"
+                  const val A_STOP = "looptimer.action.STOP"
+                  const val A_STOP_RING = "looptimer.action.STOP_RING"
+                  const val A_FORCE_TICK = "looptimer.action.FORCE_TICK"
+                  const val A_ADJUST = "looptimer.action.ADJUST"
+                  const val EXTRA_STAGES = "stages"
+                  const val EXTRA_LOOP = "loop"
+                  const val EXTRA_KIND = "kind"
+                  const val EXTRA_DELTA = "delta_ms"
+                  private const val CH = "loop_timer_channel_v4"
+                  private const val RING_CH = "loop_timer_ring_v3"
+                  private const val BASE_NOTIF_ID = 1001
+                  private const val RING_ID = 2003
+                  private val _state = MutableStateFlow<Map<Int, SlotStatus>>(emptyMap())
+                  val state = _state.asStateFlow()
+
+                  fun start(ctx: Context, kind: Int, stages: List<Stage>, loop: Boolean) {
+                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
+                          action = A_START; putExtra(EXTRA_KIND, kind)
+                          putExtra(EXTRA_STAGES, encode(stages)); putExtra(EXTRA_LOOP, loop)
+                      })
+                  }
+                  fun pause(ctx: Context, kind: Int) = send(ctx, A_PAUSE, kind)
+                  fun resume(ctx: Context, kind: Int) = send(ctx, A_RESUME, kind)
+                  fun skip(ctx: Context, kind: Int) = send(ctx, A_SKIP, kind)
+                  fun stop(ctx: Context, kind: Int) = send(ctx, A_STOP, kind)
+                  fun stopRing(ctx: Context) {
+                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).setAction(A_STOP_RING))
+                  }
+                  fun adjust(ctx: Context, kind: Int, deltaMs: Long) {
+                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
+                          action = A_ADJUST; putExtra(EXTRA_KIND, kind); putExtra(EXTRA_DELTA, deltaMs)
+                      })
+                  }
+                  private fun send(ctx: Context, a: String, kind: Int) {
+                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
+                          action = a; putExtra(EXTRA_KIND, kind)
+                      })
+                  }
+                  private fun encode(l: List<Stage>): String {
+                      val a = JSONArray()
+                      l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes).put("startMin", it.startMin)) }
+                      return a.toString()
+                  }
+                  private fun decode(raw: String?): List<Stage> {
+                      if (raw.isNullOrBlank()) return emptyList()
+                      return try {
+                          val a = JSONArray(raw)
+                          List(a.length()) { i ->
+                              val o = a.getJSONObject(i)
+                              Stage(o.optString("name"), o.optInt("minutes", 5).coerceIn(1, 999), o.optInt("startMin", -1))
+                          }
+                      } catch (e: Exception) { emptyList() }
+                  }
+              }
+              private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+              private val slots = mutableMapOf<Int, Slot>()
+              private var mediaPlayer: MediaPlayer? = null
+              private var ringtone: Ringtone? = null
+              private var ringStopJob: Job? = null
+              private var wakeLock: PowerManager.WakeLock? = null
+              private var lastNotif = mutableMapOf<Int, Long>()
+              private var soundEnabled = true
+              private var vibrateEnabled = true
+              private var notificationEnabled = true
+              private var ringtoneType = 0
+              private var ringDurationSec = 30
+
+              override fun onBind(intent: Intent?): IBinder? = null
+              override fun onCreate() { super.onCreate(); createChannels() }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  soundEnabled = Store.loadSound(this)
+                  vibrateEnabled = Store.loadVibrate(this)
+                  notificationEnabled = Store.loadNotification(this)
+                  ringtoneType = Store.loadRingtoneType(this)
+                  ringDurationSec = Store.loadRingDuration(this)
+                  startForegroundCompat()
+                  if (intent == null || intent.action == A_FORCE_TICK) {
+                      if (slots.isEmpty()) restoreFromStore()
+                      if (intent?.action == A_FORCE_TICK) {
+                          slots.values.forEach { slot ->
+                              if (slot.running) {
+                                  if (slot.waiting) {
+                                      if (System.currentTimeMillis() >= slot.nextStartAtMs) {
+                                          slot.waiting = false; cancelSlotAlarm(slot.kind); startStage(slot.kind, slot.pendingIndex, 0L)
+                                      }
+                                  } else if (!slot.paused) {
+                                      if (System.currentTimeMillis() >= slot.endTime) stageFinished(slot.kind)
+                                  }
+                              }
+                          }
+                      }
+                      return START_STICKY
+                  }
+                  val kind = intent.getIntExtra(EXTRA_KIND, 0)
+                  when (intent.action) {
+                      A_START -> {
+                          // 关键修复：启动新计时前停旧铃声，但不允许因此自杀
+                          stopRingtone(checkFinished = false)
+                          val list = decode(intent.getStringExtra(EXTRA_STAGES))
+                          if (list.isEmpty()) return START_STICKY
+                          slots[kind]?.tickerJob?.cancel()
+                          val slot = Slot(kind, list, intent.getBooleanExtra(EXTRA_LOOP, false))
+                          slots[kind] = slot
+                          startNewSession(kind)
+                      }
+                      A_PAUSE -> slots[kind]?.let { if (it.running) doPause(it) }
+                      A_RESUME -> slots[kind]?.let { if (it.running) doResume(it) }
+                      A_SKIP -> slots[kind]?.let { if (it.running) skip(it) }
+                      A_STOP -> slots[kind]?.let { stopSlot(it.kind) }
+                      A_STOP_RING -> stopRingtone()
+                      A_ADJUST -> {
+                          val delta = intent.getLongExtra(EXTRA_DELTA, 0L)
+                          slots[kind]?.let { if (it.running && delta != 0L) adjustTime(it, delta) }
+                      }
+                  }
+                  return START_STICKY
+              }
+
+              override fun onDestroy() {
+                  slots.values.forEach { it.tickerJob?.cancel() }
+                  try { mediaPlayer?.stop(); mediaPlayer?.release() } catch (e: Exception) {}
+                  mediaPlayer = null
+                  try { ringtone?.stop() } catch (e: Exception) {}
+                  scope.cancel(); super.onDestroy()
+              }
+
+              private fun persistSlot(slot: Slot) {
+                  try {
+                      val o = JSONObject()
+                      o.put("kind", slot.kind)
+                      o.put("index", slot.index)
+                      o.put("endTime", slot.endTime)
+                      o.put("pausedRemaining", slot.pausedRemaining)
+                      o.put("paused", slot.paused)
+                      o.put("waiting", slot.waiting)
+                      o.put("pendingIndex", slot.pendingIndex)
+                      o.put("nextStartAtMs", slot.nextStartAtMs)
+                      o.put("running", slot.running)
+                      o.put("finished", slot.finished)
+                      o.put("loop", slot.loop)
+                      o.put("stages", encodeStages(slot.stages))
+                      Store.saveSlotState(this, slot.kind, o.toString())
+                  } catch (e: Exception) {}
+              }
+              private fun encodeStages(l: List<Stage>): String {
+                  val a = JSONArray()
+                  l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes).put("startMin", it.startMin)) }
+                  return a.toString()
+              }
+              private fun restoreFromStore() {
+                  for (k in 0..2) {
+                      val raw = Store.loadSlotState(this, k) ?: continue
+                      try {
+                          val o = JSONObject(raw)
+                          if (!o.optBoolean("running", false)) continue
+                          val stagesRaw = o.optString("stages", "")
+                          val stages = decode(stagesRaw)
+                          if (stages.isEmpty()) continue
+                          val slot = Slot(k, stages, o.optBoolean("loop", false))
+                          slot.index = o.optInt("index", 0)
+                          slot.endTime = o.optLong("endTime", 0L)
+                          slot.pausedRemaining = o.optLong("pausedRemaining", 0L)
+                          slot.paused = o.optBoolean("paused", false)
+                          slot.waiting = o.optBoolean("waiting", false)
+                          slot.pendingIndex = o.optInt("pendingIndex", -1)
+                          slot.nextStartAtMs = o.optLong("nextStartAtMs", 0L)
+                          slot.running = true
+                          slot.finished = false
+                          slots[k] = slot
+                          emitStateFor(slot)
+                          startTickerFor(slot)
+                      } catch (e: Exception) {}
+                  }
+              }
+
+              private fun adjustTime(slot: Slot, deltaMs: Long) {
+                  if (slot.waiting) {
+                      slot.nextStartAtMs += deltaMs
+                      if (slot.nextStartAtMs < System.currentTimeMillis() + 1000L) slot.nextStartAtMs = System.currentTimeMillis() + 1000L
+                      setSlotAlarm(slot.kind, slot.nextStartAtMs)
+                  } else if (slot.paused) {
+                      slot.pausedRemaining = (slot.pausedRemaining + deltaMs).coerceAtLeast(1000L)
+                  } else {
+                      slot.endTime = (slot.endTime + deltaMs).coerceAtLeast(System.currentTimeMillis() + 1000L)
+                      setSlotAlarm(slot.kind, slot.endTime)
+                  }
+                  emitStateFor(slot); notifySlot(slot); persistSlot(slot)
+              }
+
+              private fun startNewSession(kind: Int) {
+                  val slot = slots[kind] ?: return
+                  slot.running = true; slot.paused = false; slot.waiting = false; slot.finished = false
+                  if (slot.stages.any { it.startMin >= 0 }) {
+                      val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
+                      var idx = -1; var elapsedMs = 0L
+                      for (i in slot.stages.indices) {
+                          val s = slot.stages[i]
+                          if (s.startMin < 0) continue
+                          if (nowMin >= s.startMin && nowMin < s.startMin + s.minutes) { idx = i; elapsedMs = (nowMin - s.startMin) * 60_000L; break }
+                      }
+                      if (idx < 0) {
+                          val future = slot.stages.indices.filter { slot.stages[it].startMin >= 0 && slot.stages[it].startMin > nowMin }.minByOrNull { slot.stages[it].startMin }
+                          if (future != null) startWaiting(kind, future, slot.stages[future])
+                          else startStage(kind, 0, 0L)
+                      } else startStage(kind, idx, elapsedMs)
+                  } else startStage(kind, 0, 0L)
+              }
+              private fun startStage(kind: Int, i: Int, elapsedMs: Long = 0L) {
+                  val slot = slots[kind] ?: return
+                  slot.index = i
+                  val totalDur = (slot.stages.getOrNull(i)?.minutes ?: 1) * 60_000L
+                  val dur = (totalDur - elapsedMs).coerceAtLeast(1_000L)
+                  slot.endTime = System.currentTimeMillis() + dur
+                  slot.pausedRemaining = dur
+                  slot.paused = false; slot.waiting = false; slot.pendingIndex = -1
+                  emitStateFor(slot); notifySlot(slot); startTickerFor(slot); setSlotAlarm(kind, slot.endTime)
+                  persistSlot(slot)
+              }
+              private fun startWaiting(kind: Int, nextIdx: Int, nextStage: Stage) {
+                  val slot = slots[kind] ?: return
+                  slot.waiting = true; slot.paused = false; slot.pendingIndex = nextIdx
+                  val gap = computeGap(nextStage)
+                  slot.nextStartAtMs = System.currentTimeMillis() + gap
+                  emitStateFor(slot); notifySlot(slot); setSlotAlarm(kind, slot.nextStartAtMs)
+                  persistSlot(slot)
+                  startTickerFor(slot)
+              }
+              private fun computeGap(next: Stage): Long {
+                  if (next.startMin < 0) return 0L
+                  val now = LocalDateTime.now()
+                  var target = now.toLocalDate().atTime(next.startMin / 60, next.startMin % 60)
+                  if (!target.isAfter(now.plusSeconds(2))) target = target.plusDays(1)
+                  return Duration.between(now, target).toMillis().coerceAtLeast(0)
+              }
+              private fun doPause(slot: Slot) {
+                  if (slot.paused) return
+                  if (slot.waiting) {
+                      cancelSlotAlarm(slot.kind)
+                      slot.pausedRemaining = (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
+                      slot.paused = true; emitStateFor(slot); notifySlot(slot); persistSlot(slot); return
+                  }
+                  slot.pausedRemaining = (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
+                  slot.paused = true; cancelSlotAlarm(slot.kind); emitStateFor(slot); notifySlot(slot); persistSlot(slot)
+              }
+              private fun doResume(slot: Slot) {
+                  if (!slot.paused) return
+                  slot.paused = false
+                  if (slot.waiting) {
+                      slot.nextStartAtMs = System.currentTimeMillis() + slot.pausedRemaining
+                      emitStateFor(slot); notifySlot(slot); setSlotAlarm(slot.kind, slot.nextStartAtMs)
+                  } else {
+                      slot.endTime = System.currentTimeMillis() + slot.pausedRemaining
+                      emitStateFor(slot); notifySlot(slot); setSlotAlarm(slot.kind, slot.endTime)
+                  }
+                  persistSlot(slot)
+              }
+              private fun skip(slot: Slot) {
+                  if (slot.waiting) { cancelSlotAlarm(slot.kind); slot.waiting = false; slot.paused = false; startStage(slot.kind, slot.pendingIndex, 0L); return }
+                  val n = slot.index + 1
+                  when { n < slot.stages.size -> startStage(slot.kind, n, 0L); slot.loop -> startStage(slot.kind, 0, 0L); else -> finishSlot(slot.kind) }
+              }
+              private fun stageFinished(kind: Int) {
+                  val slot = slots[kind] ?: return
+                  cancelSlotAlarm(kind); playAlarm(kind)
+                  val nextIdx = when { slot.index + 1 < slot.stages.size -> slot.index + 1; slot.loop -> 0; else -> -1 }
+                  if (nextIdx < 0) { finishSlot(kind); return }
+                  val next = slot.stages[nextIdx]
+                  val gap = computeGap(next)
+                  if (gap > 4 * 3600_000L) { finishSlot(kind); return }
+                  if (gap > 30_000) startWaiting(kind, nextIdx, next) else startStage(kind, nextIdx, 0L)
+              }
+              private fun finishSlot(kind: Int) {
+                  val slot = slots[kind] ?: return
+                  cancelSlotAlarm(kind)
+                  slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = true
+                  slot.tickerJob?.cancel(); slot.tickerJob = null
+                  _state.value = _state.value + (kind to SlotStatus(kind = kind, finished = true, ringing = _state.value[kind]?.ringing ?: false))
+                  if (notificationEnabled) NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
+                  Store.clearSlotState(this, kind)
+                  // 关键修复：如果还在响铃，等响铃结束再停服务；否则所有 slot 都停就停服务
+                  if (slots.values.none { it.running }) {
+                      val stillRinging = _state.value.values.any { it.ringing }
+                      if (!stillRinging) {
+                          stopForeground(STOP_FOREGROUND_REMOVE)
+                          stopSelf()
+                      }
+                  }
+              }
+              private fun stopSlot(kind: Int) {
+                  val slot = slots[kind] ?: return
+                  cancelSlotAlarm(kind)
+                  slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = false
+                  slot.tickerJob?.cancel(); slot.tickerJob = null
+                  slots.remove(kind)
+                  _state.value = _state.value - kind
+                  NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
+                  Store.clearSlotState(this, kind)
+                  if (slots.values.none { it.running }) {
+                      stopRingtone(checkFinished = false)
+                      stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                  }
+              }
+              private fun setSlotAlarm(kind: Int, triggerAt: Long) {
+                  val am = getSystemService(AlarmManager::class.java) ?: return
+                  val pi = PendingIntent.getBroadcast(this, 300 + kind, Intent(this, StageAlarmReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                          if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                          else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                      } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                  } catch (e: Exception) {}
+              }
+              private fun cancelSlotAlarm(kind: Int) {
+                  val am = getSystemService(AlarmManager::class.java) ?: return
+                  val pi = PendingIntent.getBroadcast(this, 300 + kind, Intent(this, StageAlarmReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  try { am.cancel(pi) } catch (e: Exception) {}
+              }
+              // 关键修复：加 checkFinished 参数
+              private fun stopRingtone(checkFinished: Boolean = true) {
+                  try { mediaPlayer?.stop() } catch (e: Exception) {}
+                  try { mediaPlayer?.release() } catch (e: Exception) {}
+                  mediaPlayer = null
+                  try { ringtone?.stop() } catch (e: Exception) {}
+                  ringtone = null; ringStopJob?.cancel(); ringStopJob = null
+                  try { wakeLock?.release() } catch (e: Exception) {}
+                  wakeLock = null
+                  _state.value = _state.value.mapValues { it.value.copy(ringing = false) }
+                  NotificationManagerCompat.from(this).cancel(RING_ID)
+                  if (checkFinished && slots.values.none { it.running }) {
+                      stopForeground(STOP_FOREGROUND_REMOVE)
+                      stopSelf()
+                  }
+              }
+              private fun startTickerFor(slot: Slot) {
+                  if (slot.tickerJob?.isActive == true) return
+                  slot.tickerJob = scope.launch {
+                      while (isActive && slot.running) {
+                          when {
+                              slot.waiting -> {
+                                  val r = (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
+                                  if (r <= 0) { slot.waiting = false; cancelSlotAlarm(slot.kind); startStage(slot.kind, slot.pendingIndex, 0L) }
+                                  else { emitStateFor(slot); maybeUpdateNotif(slot) }
+                              }
+                              slot.paused -> emitStateFor(slot)
+                              else -> {
+                                  val r = (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
+                                  if (r <= 0) stageFinished(slot.kind) else { emitStateFor(slot); maybeUpdateNotif(slot) }
+                              }
+                          }
+                          delay(200)
+                      }
+                  }
+              }
+              private fun emitStateFor(slot: Slot) {
+                  val current = slot.stages.getOrNull(slot.index)
+                  val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex) else null
+                  val remaining = when {
+                      slot.waiting -> (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
+                      slot.paused -> slot.pausedRemaining
+                      else -> (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
+                  }
+                  val newStatus = SlotStatus(
+                      kind = slot.kind, running = slot.running,
+                      paused = slot.paused || slot.waiting, waiting = slot.waiting,
+                      ringing = _state.value[slot.kind]?.ringing ?: false,
+                      stageName = current?.name ?: "", nextStageName = next?.name ?: "",
+                      stageIndex = slot.index, stageCount = slot.stages.size, remainingMs = remaining,
+                      stageDurationMs = (next ?: current)?.let { it.minutes * 60_000L } ?: 0L, loop = slot.loop
+                  )
+                  _state.value = _state.value + (slot.kind to newStatus)
+              }
+              private fun tasksForStage(key: String): List<Task> {
+                  if (key.isBlank()) return emptyList()
+                  return Store.loadTasks(this).filter { it.stageKey == key && !it.done }
+              }
+
+              private fun playAlarm(kind: Int) {
+                  _state.value = _state.value + (kind to (_state.value[kind]?.copy(ringing = true) ?: SlotStatus(kind = kind, ringing = true)))
+                  try { wakeLock?.release() } catch (e: Exception) {}
+                  try {
+                      val pm = getSystemService(PowerManager::class.java)
+                      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LoopTimer::Alarm")
+                      wakeLock?.acquire(180_000L)
+                  } catch (e: Exception) {}
+
+                  if (soundEnabled) {
+                      try {
+                          mediaPlayer?.release()
+                          val type = if (ringtoneType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
+                          var uri = RingtoneManager.getDefaultUri(type)
+                          if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                          if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                          if (uri != null) {
+                              val attrs = AudioAttributes.Builder()
+                                  .setUsage(if (ringtoneType == 1) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+                              mediaPlayer = MediaPlayer().apply {
+                                  setAudioAttributes(attrs)
+                                  setDataSource(applicationContext, uri)
+                                  isLooping = true
+                                  prepare()
+                                  start()
+                              }
+                          }
+                      } catch (e: Exception) {
+                          try {
+                              ringtone?.stop()
+                              val type = if (ringtoneType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
+                              val uri = RingtoneManager.getDefaultUri(type) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                              ringtone = RingtoneManager.getRingtone(applicationContext, uri)?.apply {
+                                  audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+                                  play()
+                              }
+                          } catch (t: Throwable) {}
+                      }
+                  }
+
+                  if (vibrateEnabled) {
+                      try {
+                          val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                              getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                          } else {
+                              @Suppress("DEPRECATION")
+                              getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                          }
+                      } catch (e: Exception) {}
+                  }
+
+                  if (notificationEnabled) showRingNotification(kind)
+
+                  ringStopJob?.cancel()
+                  if (ringDurationSec > 0) {
+                      ringStopJob = scope.launch {
+                          delay(ringDurationSec * 1000L)
+                          stopRingtone()
+                      }
+                  }
+              }
+              private fun showRingNotification(kind: Int) {
+                  val slot = slots[kind] ?: return
+                  val current = slot.stages.getOrNull(slot.index)
+                  val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex)
+                             else slot.stages.getOrNull(slot.index + 1) ?: if (slot.loop) slot.stages.firstOrNull() else null
+                  val stopPi = PendingIntent.getService(this, 202 + kind, Intent(this, TimerService::class.java).setAction(A_STOP_RING), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  val ringIntent = Intent(this, RingActivity::class.java).apply {
+                      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                  }
+                  val ringPi = PendingIntent.getActivity(this, 400 + kind, ringIntent,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  val stageTasks = tasksForStage(current?.key() ?: "")
+                  val taskText = if (stageTasks.isNotEmpty()) "\n本阶段待办：" + stageTasks.joinToString("；") { it.title } else ""
+                  val n = NotificationCompat.Builder(this, RING_CH)
+                      .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                      .setContentTitle("⏰ ${current?.name ?: "阶段"} 结束")
+                      .setContentText("下一阶段：${next?.name ?: "结束"}$taskText")
+                      .setStyle(NotificationCompat.BigTextStyle().bigText("下一阶段：${next?.name ?: "结束"}$taskText"))
+                      .setContentIntent(ringPi)
+                      .setFullScreenIntent(ringPi, true)
+                      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setCategory(NotificationCompat.CATEGORY_ALARM)
+                      .setAutoCancel(false).addAction(android.R.drawable.ic_media_pause, "关闭铃声", stopPi)
+                      .setPriority(NotificationCompat.PRIORITY_MAX).setSilent(true).setOngoing(true).build()
+                  NotificationManagerCompat.from(this).notify(RING_ID, n)
+              }
+              private fun createChannels() {
+                  val mgr = getSystemService(NotificationManager::class.java)
+                  if (mgr.getNotificationChannel(CH) == null) {
+                      mgr.createNotificationChannel(NotificationChannel(CH, "计时进度", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                          setSound(null, null); enableVibration(false)
+                          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                      })
+                  }
+                  if (mgr.getNotificationChannel(RING_CH) == null) {
+                      mgr.createNotificationChannel(NotificationChannel(RING_CH, "响铃提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                          setSound(null, null); enableVibration(false)
+                          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                      })
+                  }
+              }
+              private fun startForegroundCompat() {
+                  val n = buildSummaryNotification()
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) startForeground(BASE_NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  else startForeground(BASE_NOTIF_ID, n)
+              }
+              private fun notifySlot(slot: Slot) {
+                  if (!notificationEnabled) return
+                  if (!slot.running) {
+                      NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + slot.kind)
+                      return
+                  }
+                  val st = _state.value[slot.kind] ?: return
+                  val r = st.remainingMs
+                  val title = when {
+                      st.waiting -> "[${kindName(slot.kind)}] 等待 · ${formatMs(r)}"
+                      st.paused -> "[${kindName(slot.kind)}] 已暂停 · ${formatMs(r)}"
+                      else -> "[${kindName(slot.kind)}] ${st.stageName} · ${formatMs(r)}"
+                  }
+                  val text = if (st.waiting) "下一阶段：${st.nextStageName}（${formatMs(r)}后）"
+                             else "第 ${st.stageIndex + 1}/${st.stageCount} 段"
+                  val n = NotificationCompat.Builder(this, CH)
+                      .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                      .setContentTitle(title).setContentText(text)
+                      .setContentIntent(contentPi())
+                      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                      .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
+                      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                      .setCategory(NotificationCompat.CATEGORY_STOPWATCH).build()
+                  try { NotificationManagerCompat.from(this).notify(BASE_NOTIF_ID + slot.kind, n) } catch (e: Exception) {}
+              }
+              private fun maybeUpdateNotif(slot: Slot) {
+                  val now = System.currentTimeMillis()
+                  if (now - (lastNotif[slot.kind] ?: 0L) >= 900) {
+                      lastNotif[slot.kind] = now
+                      notifySlot(slot)
+                  }
+              }
+              private fun buildSummaryNotification(): Notification {
+                  val activeKinds = slots.values.filter { it.running }.map { kindName(it.kind) }
+                  val text = if (activeKinds.isEmpty()) "无活跃计时" else activeKinds.joinToString(" / ")
+                  return NotificationCompat.Builder(this, CH)
+                      .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("循环提醒").setContentText(text)
+                      .setContentIntent(contentPi())
+                      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                      .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
+                      .setPriority(NotificationCompat.PRIORITY_LOW)
+                      .setCategory(NotificationCompat.CATEGORY_STOPWATCH).build()
+              }
+              private fun contentPi(): PendingIntent {
+                  return PendingIntent.getActivity(this, 0,
+                      Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP },
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+              }
+              private fun kindName(kind: Int) = when (kind) { 0 -> "循环"; 1 -> "自由"; else -> "表单" }
+          }
+          TS_EOF
+
+          cat > app/src/main/java/com/example/looptimer/RingActivity.kt <<'RA_EOF'
+          package com.example.looptimer
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+
+          class RingActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      val ctx = this
+                      Surface(Modifier.fillMaxSize(), color = Color(0xFF222222)) {
+                          Column(Modifier.fillMaxSize().padding(24.dp),
+                              horizontalAlignment = Alignment.CenterHorizontally,
+                              verticalArrangement = Arrangement.Center) {
+                              Text("⏰ 提醒中", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                              Spacer(Modifier.height(20.dp))
+                              Button(
+                                  onClick = {
+                                      TimerService.stopRing(ctx)
+                                      finish()
+                                  },
+                                  colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
+                                  modifier = Modifier.height(64.dp).fillMaxWidth(0.7f)
+                              ) {
+                                  Text("关闭铃声", fontSize = 22.sp, color = Color.White)
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+          RA_EOF
+
+          cat > app/src/main/java/com/example/looptimer/MainActivity.kt <<'MA_EOF'
+          @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+          package com.example.looptimer
+
+          import android.Manifest
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.isSystemInDarkTheme
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.lazy.itemsIndexed
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.BasicTextField
+          import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.Close
+          import androidx.compose.material.icons.filled.Delete
+          import androidx.compose.material.icons.filled.Notifications
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.StrokeCap
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.input.KeyboardType
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.text.style.TextDecoration
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import java.time.LocalDate
+          import java.time.LocalDateTime
+          import java.time.LocalTime
+          import java.time.YearMonth
+          import java.time.ZoneId
+          import java.time.format.DateTimeFormatter
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent { AppTheme { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { AppRoot() } } }
+              }
+          }
+
+          @Composable
+          fun AppTheme(content: @Composable () -> Unit) {
+              MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme(), content = content)
+          }
+
+          @Composable
+          fun AppRoot() {
+              var tab by remember { mutableIntStateOf(0) }
+              val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+              LaunchedEffect(Unit) {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+              }
+              Scaffold(topBar = {
+                  TopAppBar(title = { Text("循环提醒") }, colors = TopAppBarDefaults.topAppBarColors(
+                      containerColor = MaterialTheme.colorScheme.primaryContainer,
+                      titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer))
+              }) { pad ->
+                  Column(Modifier.fillMaxSize().padding(pad)) {
+                      TabRow(selectedTabIndex = tab) {
+                          Tab(tab == 0, { tab = 0 }, text = { Text("计时") })
+                          Tab(tab == 1, { tab = 1 }, text = { Text("待办") })
+                          Tab(tab == 2, { tab = 2 }, text = { Text("日历") })
+                      }
+                      when (tab) { 0 -> TimerTab(); 1 -> TodoTab(); else -> CalendarTab() }
+                  }
+              }
+          }
+
+          @Composable
+          fun CompactTextField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+                               placeholder: String = "", keyboardType: KeyboardType = KeyboardType.Text,
+                               textStyle: TextStyle = MaterialTheme.typography.bodyMedium) {
+              BasicTextField(
+                  value = value, onValueChange = onValueChange,
+                  modifier = modifier
+                      .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                      .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                      .padding(horizontal = 8.dp, vertical = 6.dp),
+                  enabled = enabled,
+                  textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                  singleLine = true,
+                  keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                  decorationBox = { inner ->
+                      Box(contentAlignment = Alignment.CenterStart) {
+                          if (value.isEmpty() && placeholder.isNotEmpty()) {
+                              Text(placeholder, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                          }
+                          inner()
+                      }
+                  }
+              )
+          }
+
+          @Composable
+          fun CompactTextArea(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+                              placeholder: String = "", minLines: Int = 3) {
+              BasicTextField(
+                  value = value, onValueChange = onValueChange,
+                  modifier = modifier
+                      .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                      .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                      .padding(horizontal = 8.dp, vertical = 8.dp)
+                      .defaultMinSize(minHeight = (minLines * 22).dp),
+                  enabled = enabled,
+                  textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                  decorationBox = { inner ->
+                      Box {
+                          if (value.isEmpty() && placeholder.isNotEmpty()) {
+                              Text(placeholder, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          }
+                          inner()
+                      }
+                  }
+              )
+          }
+
+          @Composable
+          fun FixedTimeField(value: String, onChange: (String) -> Unit, enabled: Boolean = true,
+                             textStyle: TextStyle = MaterialTheme.typography.bodyMedium) {
+              val parts = value.split(":")
+              val h = parts.getOrNull(0) ?: ""
+              val m = parts.getOrNull(1) ?: ""
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                  CompactTextField(h, { v -> onChange("${v.filter { it.isDigit() }.take(2)}:$m") }, Modifier.width(40.dp), enabled, "HH", KeyboardType.Number, textStyle)
+                  Text(":", style = textStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary))
+                  CompactTextField(m, { v -> onChange("$h:${v.filter { it.isDigit() }.take(2)}") }, Modifier.width(40.dp), enabled, "MM", KeyboardType.Number, textStyle)
+              }
+          }
+
+          @Composable
+          fun FixedDateField(value: String, onChange: (String) -> Unit, enabled: Boolean = true) {
+              val parts = value.split("-")
+              val y = parts.getOrNull(0) ?: ""
+              val m = parts.getOrNull(1) ?: ""
+              val d = parts.getOrNull(2) ?: ""
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                  CompactTextField(y, { v -> onChange("${v.filter { it.isDigit() }.take(4)}-$m-$d") }, Modifier.width(56.dp), enabled, "YYYY", KeyboardType.Number)
+                  Text("-", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                  CompactTextField(m, { v -> onChange("$y-${v.filter { it.isDigit() }.take(2)}-$d") }, Modifier.width(38.dp), enabled, "MM", KeyboardType.Number)
+                  Text("-", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                  CompactTextField(d, { v -> onChange("$y-$m-${v.filter { it.isDigit() }.take(2)}") }, Modifier.width(38.dp), enabled, "DD", KeyboardType.Number)
+              }
+          }
+
+          @Composable
+          fun DurationInput(value: Int, enabled: Boolean, onChange: (Int) -> Unit, min: Int = 1, max: Int = 999) {
+              var text by remember { mutableStateOf(value.toString()) }
+              LaunchedEffect(value) { if (value.toString() != text) text = value.toString() }
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                  SmallStepBtn("-5", enabled && value > min) { onChange((value - 5).coerceAtLeast(min)) }
+                  SmallStepBtn("-1", enabled && value > min) { onChange((value - 1).coerceAtLeast(min)) }
+                  CompactTextField(text, { input ->
+                      val v = input.filter { it.isDigit() }.take(3)
+                      text = v
+                      v.toIntOrNull()?.let { onChange(it.coerceIn(min, max)) }
+                  }, Modifier.width(44.dp), enabled, "", KeyboardType.Number)
+                  Text("分", style = MaterialTheme.typography.bodySmall)
+                  SmallStepBtn("+1", enabled && value < max) { onChange((value + 1).coerceAtMost(max)) }
+                  SmallStepBtn("+5", enabled && value < max) { onChange((value + 5).coerceAtMost(max)) }
+              }
+          }
+
+          @Composable
+          fun SmallStepBtn(text: String, enabled: Boolean, onClick: () -> Unit) {
+              TextButton(onClick = onClick, enabled = enabled,
+                  contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp),
+                  modifier = Modifier.height(28.dp).widthIn(min = 28.dp)) {
+                  Text(text, fontSize = 11.sp)
+              }
+          }
+
+          // ============ 计时 Tab ============
+          @Composable
+          fun TimerTab() {
+              val ctx = LocalContext.current
+              val slots by TimerService.state.collectAsState()
+              var loopStages by remember { mutableStateOf(Store.loadLoopStages(ctx)) }
+              var formStages by remember { mutableStateOf(Store.loadStages(ctx)) }
+              var loopEnabled by remember { mutableStateOf(Store.loadLoop(ctx)) }
+              var freeMinutes by remember { mutableIntStateOf(Store.loadFree(ctx)) }
+              var soundOn by remember { mutableStateOf(Store.loadSound(ctx)) }
+              var vibrateOn by remember { mutableStateOf(Store.loadVibrate(ctx)) }
+              var notificationOn by remember { mutableStateOf(Store.loadNotification(ctx)) }
+              var ringtoneType by remember { mutableIntStateOf(Store.loadRingtoneType(ctx)) }
+              var ringDurationText by remember { mutableStateOf(Store.loadRingDuration(ctx).toString()) }
+              var scheduleEnabled by remember { mutableStateOf(Store.loadScheduleEnabled(ctx)) }
+
+              LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  item { SlotCard(0, "循环模式", slots[0]) { kind, st ->
+                      TimerService.start(ctx, kind, loopStages, loopEnabled)
+                  } }
+                  item { LoopConfig(loopStages, loopEnabled,
+                      onStagesChange = { loopStages = it; Store.saveLoopStages(ctx, it) },
+                      onLoopChange = { loopEnabled = it; Store.saveLoop(ctx, it) }) }
+                  item { SlotCard(1, "自由", slots[1]) { kind, st ->
+                      TimerService.start(ctx, kind, listOf(Stage("自由计时", freeMinutes)), false)
+                  } }
+                  item { FreeConfig(freeMinutes, onMinutesChange = { freeMinutes = it; Store.saveFree(ctx, it) }) }
+                  item { SlotCard(2, "表单循环", slots[2]) { kind, st ->
+                      TimerService.start(ctx, kind, formStages, loopEnabled)
+                  } }
+                  item { FormPanel(formStages, loopStages, loopEnabled, scheduleEnabled,
+                      onStagesChange = { formStages = it; Store.saveStages(ctx, it) },
+                      onLoopChange = { loopEnabled = it; Store.saveLoop(ctx, it) },
+                      onScheduleChange = {
+                          scheduleEnabled = it; Store.saveScheduleEnabled(ctx, it)
+                          if (it) ScheduleReceiver.scheduleNext(ctx) else ScheduleReceiver.cancel(ctx)
+                      }) }
+
+                  item {
+                      Card(Modifier.fillMaxWidth()) {
+                          Column(Modifier.padding(10.dp)) {
+                              Text("提醒方式（对所有计时生效）", style = MaterialTheme.typography.titleSmall)
+                              Row(verticalAlignment = Alignment.CenterVertically) { Text("响铃", Modifier.weight(1f)); Switch(soundOn, { soundOn = it; Store.saveSound(ctx, it) }) }
+                              Row(verticalAlignment = Alignment.CenterVertically) { Text("震动", Modifier.weight(1f)); Switch(vibrateOn, { vibrateOn = it; Store.saveVibrate(ctx, it) }) }
+                              Row(verticalAlignment = Alignment.CenterVertically) { Text("通知", Modifier.weight(1f)); Switch(notificationOn, { notificationOn = it; Store.saveNotification(ctx, it) }) }
+                              if (soundOn) {
+                                  Spacer(Modifier.height(4.dp))
+                                  Text("铃声类型", style = MaterialTheme.typography.bodySmall)
+                                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                      FilterChip(ringtoneType == 0, { ringtoneType = 0; Store.saveRingtoneType(ctx, 0) }, label = { Text("闹钟") })
+                                      FilterChip(ringtoneType == 1, { ringtoneType = 1; Store.saveRingtoneType(ctx, 1) }, label = { Text("通知音") })
+                                  }
+                                  Spacer(Modifier.height(4.dp))
+                                  Row(verticalAlignment = Alignment.CenterVertically) {
+                                      Text("响铃时长", Modifier.weight(1f))
+                                      CompactTextField(ringDurationText, { v ->
+                                          val s = v.filter { it.isDigit() }.take(4)
+                                          ringDurationText = s
+                                          s.toIntOrNull()?.let { Store.saveRingDuration(ctx, it) }
+                                      }, Modifier.width(56.dp), true, "秒", KeyboardType.Number)
+                                      Spacer(Modifier.width(6.dp))
+                                      Text("秒 (0=一直响)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun SlotCard(kind: Int, title: String, ui: SlotStatus?, onStart: (Int, SlotStatus?) -> Unit) {
+              val ctx = LocalContext.current
+              val running = ui?.running == true
+              Card(Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(10.dp)) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                          if (running) {
+                              Text(when {
+                                  ui?.waiting == true -> "等待"
+                                  ui?.paused == true -> "暂停"
+                                  ui?.ringing == true -> "响铃"
+                                  else -> "运行"
+                              }, color = if (ui?.ringing == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                  style = MaterialTheme.typography.bodySmall)
+                          }
+                      }
+                      if (running && ui != null) {
+                          Spacer(Modifier.height(4.dp))
+                          val displayName = if (ui.waiting) "下一阶段：${ui.nextStageName}" else ui.stageName
+                          Text("$displayName · ${formatMs(ui.remainingMs)}", fontSize = 22.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                          Text("第 ${ui.stageIndex + 1}/${ui.stageCount} 段", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          Spacer(Modifier.height(6.dp))
+                          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                              if (ui.paused && !ui.waiting) Button({ TimerService.resume(ctx, kind) }) { Text("继续", fontSize = 12.sp) }
+                              else if (!ui.waiting) Button({ TimerService.pause(ctx, kind) }) { Text("暂停", fontSize = 12.sp) }
+                              OutlinedButton({ TimerService.skip(ctx, kind) }) { Text("跳过", fontSize = 12.sp) }
+                              OutlinedButton({ TimerService.stop(ctx, kind) }, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("停止", fontSize = 12.sp) }
+                          }
+                          Spacer(Modifier.height(4.dp))
+                          Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                              OutlinedButton({ TimerService.adjust(ctx, kind, -300_000L) },
+                                  contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) { Text("-5分", fontSize = 11.sp) }
+                              OutlinedButton({ TimerService.adjust(ctx, kind, -60_000L) },
+                                  contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) { Text("-1分", fontSize = 11.sp) }
+                              OutlinedButton({ TimerService.adjust(ctx, kind, 60_000L) },
+                                  contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) { Text("+1分", fontSize = 11.sp) }
+                              OutlinedButton({ TimerService.adjust(ctx, kind, 300_000L) },
+                                  contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) { Text("+5分", fontSize = 11.sp) }
+                          }
+                          if (ui.ringing) {
+                              Spacer(Modifier.height(6.dp))
+                              Button(onClick = { TimerService.stopRing(ctx) },
+                                  colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                  modifier = Modifier.fillMaxWidth()) { Text("🔕 停止响铃", fontSize = 14.sp) }
+                          }
+                      } else {
+                          Spacer(Modifier.height(4.dp))
+                          Button(onClick = { onStart(kind, ui) }, modifier = Modifier.fillMaxWidth()) { Text("开始 $title") }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun LoopConfig(loopStages: List<Stage>, loopEnabled: Boolean,
+                         onStagesChange: (List<Stage>) -> Unit, onLoopChange: (Boolean) -> Unit) {
+              val running = (TimerService.state.collectAsState().value[0]?.running == true)
+              val smallStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+              Card(Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(10.dp)) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Text("循环阶段 (${loopStages.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                          TextButton(onClick = { onStagesChange(loopStages + Stage("阶段${loopStages.size + 1}", 5)) },
+                              enabled = !running && loopStages.size < 30) { Text("+ 添加") }
+                      }
+                      loopStages.forEachIndexed { i, st ->
+                          Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                              Column(Modifier.padding(6.dp)) {
+                                  Row(verticalAlignment = Alignment.CenterVertically) {
+                                      CompactTextField(st.name,
+                                          { v -> onStagesChange(loopStages.toMutableList().also { it[i] = st.copy(name = v) }) },
+                                          Modifier.weight(1f), !running, "名称", KeyboardType.Text, smallStyle)
+                                      IconButton({
+                                          if (loopStages.size > 1) onStagesChange(loopStages.toMutableList().also { it.removeAt(i) })
+                                      }, enabled = !running, modifier = Modifier.size(28.dp)) {
+                                          Icon(Icons.Default.Delete, contentDescription = "删", modifier = Modifier.size(16.dp))
+                                      }
+                                  }
+                                  Spacer(Modifier.height(2.dp))
+                                  DurationInput(st.minutes, !running,
+                                      { v -> onStagesChange(loopStages.toMutableList().also { it[i] = st.copy(minutes = v) }) })
+                              }
+                          }
+                      }
+                      Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                          Text("结束后重新开始", Modifier.weight(1f))
+                          Switch(loopEnabled, { onLoopChange(it) }, enabled = !running)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun FreeConfig(freeMinutes: Int, onMinutesChange: (Int) -> Unit) {
+              val running = (TimerService.state.collectAsState().value[1]?.running == true)
+              Card(Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(10.dp)) {
+                      Text("时长（不循环）", style = MaterialTheme.typography.titleSmall)
+                      Spacer(Modifier.height(4.dp))
+                      DurationInput(freeMinutes, !running, onMinutesChange)
+                      Spacer(Modifier.height(6.dp))
+                      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          listOf(5, 10, 25, 45, 60).forEach { m ->
+                              AssistChip({ onMinutesChange(m) }, label = { Text("${m}分") }, enabled = !running)
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun FormPanel(formStages: List<Stage>, loopStages: List<Stage>, loopEnabled: Boolean, scheduleEnabled: Boolean,
+                        onStagesChange: (List<Stage>) -> Unit, onLoopChange: (Boolean) -> Unit, onScheduleChange: (Boolean) -> Unit) {
+              val ctx = LocalContext.current
+              val running = (TimerService.state.collectAsState().value[2]?.running == true)
+              val smallStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+              Card(Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(10.dp)) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Text("表单阶段 (${formStages.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                          TextButton(onClick = { onStagesChange(formStages + Stage("阶段${formStages.size + 1}", 10, 0)) },
+                              enabled = !running && formStages.size < 50) { Text("+ 手动") }
+                          TextButton(onClick = { onStagesChange(emptyList()) },
+                              enabled = !running && formStages.isNotEmpty()) { Text("清空", color = MaterialTheme.colorScheme.error) }
+                      }
+                      formStages.forEachIndexed { i, st ->
+                          Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                              Column(Modifier.padding(6.dp)) {
+                                  Row(verticalAlignment = Alignment.CenterVertically) {
+                                      CompactTextField(st.name, { v -> onStagesChange(formStages.toMutableList().also { it[i] = st.copy(name = v) }) },
+                                          Modifier.weight(1f), !running, "名称", KeyboardType.Text, smallStyle)
+                                      IconButton({ onStagesChange(formStages.toMutableList().also { it.removeAt(i) }) },
+                                          enabled = !running, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Delete, contentDescription = "删", modifier = Modifier.size(16.dp)) }
+                                  }
+                                  Spacer(Modifier.height(2.dp))
+                                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                      val startStr = if (st.startMin >= 0) formatHm(st.startMin) else "00:00"
+                                      val endStr = if (st.startMin >= 0) formatHm(st.startMin + st.minutes) else "00:00"
+                                      FixedTimeField(startStr, { v -> parseHm(v)?.let { onStagesChange(formStages.toMutableList().also { l -> l[i] = st.copy(startMin = it) }) } }, !running, smallStyle)
+                                      Text("→", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                      FixedTimeField(endStr, { v ->
+                                          val end = parseHm(v)
+                                          if (end != null && st.startMin >= 0) {
+                                              val newMin = ((end - st.startMin) % 1440 + 1440) % 1440
+                                              if (newMin > 0) onStagesChange(formStages.toMutableList().also { l -> l[i] = st.copy(minutes = newMin) })
+                                          }
+                                      }, !running, smallStyle)
+                                      Spacer(Modifier.weight(1f))
+                                      Text("共 ${st.minutes}分", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                  }
+                              }
+                          }
+                      }
+                      Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                          Text("结束后重新开始", Modifier.weight(1f))
+                          Switch(loopEnabled, { onLoopChange(it) }, enabled = !running)
+                      }
+                      Spacer(Modifier.height(4.dp))
+                      GeneratePanel(formStages = formStages, loopStages = loopStages, running = running, onGenerate = { s, e, template ->
+                          val gen = fillSchedule(s, e, template)
+                          val merged = mergeStages(formStages, gen)
+                          onStagesChange(merged)
+                          Store.saveLastTemplate(ctx, gen)
+                          if (scheduleEnabled) ScheduleReceiver.scheduleNext(ctx)
+                      })
+                      Spacer(Modifier.height(6.dp))
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Text("每天自动执行", Modifier.weight(1f))
+                          Switch(scheduleEnabled, { onScheduleChange(it) }, enabled = !running)
+                      }
+                  }
+              }
+          }
+
+          fun fillSchedule(startMin: Int, endMin: Int, template: List<Stage>): List<Stage> {
+              if (startMin >= endMin || template.isEmpty()) return emptyList()
+              val out = mutableListOf<Stage>()
+              var cur = startMin; var i = 0
+              while (cur < endMin) {
+                  val tpl = template[i % template.size]
+                  val dur = minOf(tpl.minutes, endMin - cur)
+                  out += Stage(tpl.name, dur, cur)
+                  cur += dur; i++
+              }
+              return out
+          }
+
+          fun mergeStages(old: List<Stage>, add: List<Stage>): List<Stage> {
+              val result = mutableListOf<Stage>()
+              val seen = mutableSetOf<Int>()
+              old.forEach { if (it.startMin < 0 || seen.add(it.startMin)) result.add(it) }
+              add.forEach { if (it.startMin < 0 || seen.add(it.startMin)) result.add(it) }
+              return result.sortedWith(compareBy { if (it.startMin < 0) Int.MAX_VALUE else it.startMin })
+          }
+
+          fun dedupTemplate(list: List<Stage>): List<Stage> {
+              val seen = mutableSetOf<String>()
+              val out = mutableListOf<Stage>()
+              list.forEach {
+                  val key = "${it.name}|${it.minutes}"
+                  if (seen.add(key) && it.minutes > 0) out.add(it)
+              }
+              return out
+          }
+
+          @Composable
+          fun GeneratePanel(formStages: List<Stage>, loopStages: List<Stage>, running: Boolean,
+                            onGenerate: (start: Int, end: Int, template: List<Stage>) -> Unit) {
+              val ctx = LocalContext.current
+              var source by remember { mutableIntStateOf(0) }
+              var startText by remember { mutableStateOf("") }
+              var endText by remember { mutableStateOf("") }
+              var customTemplates by remember { mutableStateOf(listOf(Stage("工作", 30), Stage("休息", 5))) }
+
+              val lastSaved = remember(formStages, source) { if (source == 1) Store.loadLastTemplate(ctx) else emptyList() }
+              val template: List<Stage> = remember(source, loopStages, formStages, customTemplates, lastSaved) {
+                  when (source) {
+                      0 -> if (loopStages.isEmpty()) listOf(Stage("工作", 30), Stage("休息", 5)) else loopStages
+                      1 -> when {
+                          lastSaved.isNotEmpty() -> lastSaved
+                          formStages.isNotEmpty() -> dedupTemplate(formStages.map { Stage(it.name, it.minutes) })
+                          else -> emptyList()
+                      }
+                      else -> customTemplates
+                  }
+              }
+
+              Card(Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(10.dp)) {
+                      Text("生成时间段表单（可多次追加）", style = MaterialTheme.typography.titleSmall)
+                      Spacer(Modifier.height(4.dp))
+                      Text("阶段模板来源", style = MaterialTheme.typography.bodySmall)
+                      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          FilterChip(source == 0, { source = 0 }, label = { Text("循环模式") }, enabled = !running)
+                          FilterChip(source == 1, { source = 1 }, label = { Text("上次表单") }, enabled = !running)
+                          FilterChip(source == 2, { source = 2 }, label = { Text("自定义") }, enabled = !running)
+                      }
+                      Spacer(Modifier.height(6.dp))
+                      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                          Text("开始", Modifier.width(40.dp), style = MaterialTheme.typography.bodyMedium)
+                          Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { FixedTimeField(startText, { startText = it }, !running) }
+                          Spacer(Modifier.width(40.dp))
+                      }
+                      Spacer(Modifier.height(4.dp))
+                      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                          Text("结束", Modifier.width(40.dp), style = MaterialTheme.typography.bodyMedium)
+                          Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { FixedTimeField(endText, { endText = it }, !running) }
+                          Spacer(Modifier.width(40.dp))
+                      }
+                      Spacer(Modifier.height(6.dp))
+                      when (source) {
+                          0 -> if (template.isEmpty()) {
+                              Text("循环模式无阶段", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          } else {
+                              Text("模板：${template.joinToString(" → ") { "${it.name}${it.minutes}分" }}",
+                                  style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                          }
+                          1 -> if (template.isEmpty()) {
+                              Text("还没有可用模板（生成一次后会自动记住）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          } else {
+                              Text("模板：${template.joinToString(" → ") { "${it.name}${it.minutes}分" }}",
+                                  style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                          }
+                          else -> {
+                              Text("自定义阶段模板", style = MaterialTheme.typography.bodySmall)
+                              customTemplates.forEachIndexed { i, st ->
+                                  Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                      Column(Modifier.padding(6.dp)) {
+                                          Row(verticalAlignment = Alignment.CenterVertically) {
+                                              CompactTextField(st.name, { v ->
+                                                  customTemplates = customTemplates.toMutableList().also { list -> list[i] = st.copy(name = v) }
+                                              }, Modifier.weight(1f), !running, "名称")
+                                              IconButton({
+                                                  if (customTemplates.size > 1) customTemplates = customTemplates.toMutableList().also { it.removeAt(i) }
+                                              }, enabled = !running, modifier = Modifier.size(28.dp)) {
+                                                  Icon(Icons.Default.Delete, contentDescription = "删", modifier = Modifier.size(16.dp))
+                                              }
+                                          }
+                                          Spacer(Modifier.height(4.dp))
+                                          DurationInput(st.minutes, !running, { newMin ->
+                                              customTemplates = customTemplates.toMutableList().also { list -> list[i] = st.copy(minutes = newMin) }
+                                          })
+                                      }
+                                  }
+                              }
+                              TextButton({ customTemplates = customTemplates + Stage("阶段${customTemplates.size + 1}", 10) },
+                                  enabled = !running && customTemplates.size < 10) { Text("+ 添加阶段") }
+                          }
+                      }
+                      Spacer(Modifier.height(6.dp))
+                      Button(
+                          onClick = {
+                              val s = parseHm(startText); val e = parseHm(endText)
+                              if (s != null && e != null && s < e && template.isNotEmpty()) {
+                                  onGenerate(s, e, template)
+                                  startText = ""; endText = ""
+                              }
+                          },
+                          enabled = !running && parseHm(startText) != null && parseHm(endText) != null && template.isNotEmpty(),
+                          modifier = Modifier.fillMaxWidth()
+                      ) { Text("追加生成") }
+                  }
+              }
+          }
+
+          // ============ 待办 Tab ============
+          @Composable
+          fun TodoTab() {
+              val ctx = LocalContext.current
+              var tasks by remember { mutableStateOf(Store.loadTasks(ctx)) }
+              var editing by remember { mutableStateOf<Task?>(null) }
+              val formStages = remember { Store.loadStages(ctx) }
+              val loopStages = remember { Store.loadLoopStages(ctx) }
+              val allStages = (formStages + loopStages).filter { it.name.isNotBlank() }
+
+              fun update(l: List<Task>) { tasks = l; Store.saveTasks(ctx, l) }
+
+              Column(Modifier.fillMaxSize().padding(12.dp)) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      Text("待办 (${tasks.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                      Button({ editing = Task(0L, "") }) { Text("+ 添加待办") }
+                  }
+                  Spacer(Modifier.height(8.dp))
+                  if (tasks.isEmpty()) {
+                      Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                          Text("暂无待办，点右上角添加", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      }
+                  } else {
+                      LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          items(tasks, key = { it.id }) { task ->
+                              Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                  .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)).padding(8.dp),
+                                  verticalAlignment = Alignment.CenterVertically) {
+                                  Checkbox(task.done, { c -> update(tasks.map { if (it.id == task.id) it.copy(done = c) else it }) })
+                                  Column(Modifier.weight(1f).clickable { editing = task }) {
+                                      Text(task.title, textDecoration = if (task.done) TextDecoration.LineThrough else null,
+                                          color = if (task.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                                      if (task.remindAt > 0) {
+                                          val dt = java.time.Instant.ofEpochMilli(task.remindAt).atZone(ZoneId.systemDefault()).toLocalDateTime()
+                                          Text("⏰ " + dt.format(DateTimeFormatter.ofPattern("MM-dd HH:mm")),
+                                              style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                      }
+                                      if (task.stageKey.isNotBlank()) Text("🕒 " + task.stageKey, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                                      if (task.note.isNotBlank()) Text(task.note, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                  }
+                                  IconButton({ editing = task }) {
+                                      Icon(Icons.Default.Notifications, contentDescription = "编辑",
+                                          tint = if (task.remindAt > 0 || task.stageKey.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                  }
+                                  IconButton({ update(tasks.filterNot { it.id == task.id }) }) { Icon(Icons.Default.Close, contentDescription = "删") }
+                              }
+                          }
+                      }
+                  }
+              }
+
+              editing?.let { task ->
+                  TaskDialog(task, allStages, onDismiss = { editing = null }) { updated, remindAt ->
+                      val isNew = tasks.none { it.id == updated.id } || updated.id == 0L
+                      val id = if (updated.id == 0L) System.currentTimeMillis() else updated.id
+                      val finalTask = updated.copy(id = id, remindAt = remindAt)
+                      val newList = if (isNew) tasks + finalTask else tasks.map { if (it.id == task.id) finalTask else it }
+                      update(newList)
+                      if (remindAt > 0) scheduleReminder(ctx, id.toInt(), finalTask.title, remindAt)
+                      editing = null
+                  }
+              }
+          }
+
+          @Composable
+          fun TaskDialog(task: Task, stages: List<Stage>, onDismiss: () -> Unit, onSave: (Task, Long) -> Unit) {
+              var title by remember { mutableStateOf(task.title) }
+              var note by remember { mutableStateOf(task.note) }
+              var stageKey by remember { mutableStateOf(task.stageKey) }
+              var soundOn by remember { mutableStateOf(task.remindSound) }
+              var vibrateOn by remember { mutableStateOf(task.remindVibrate) }
+              var notificationOn by remember { mutableStateOf(task.remindNotification) }
+              var ringtoneType by remember { mutableIntStateOf(task.remindRingtoneType) }
+              var ringDurationText by remember { mutableStateOf(task.remindRingDuration.toString()) }
+              val initDate = if (task.remindAt > 0) java.time.Instant.ofEpochMilli(task.remindAt).atZone(ZoneId.systemDefault()).toLocalDate() else LocalDate.now()
+              val initTime = if (task.remindAt > 0) java.time.Instant.ofEpochMilli(task.remindAt).atZone(ZoneId.systemDefault()).toLocalTime() else LocalTime.of(9, 0)
+              var dateText by remember { mutableStateOf(initDate.toString()) }
+              var timeText by remember { mutableStateOf(initTime.format(DateTimeFormatter.ofPattern("HH:mm"))) }
+              var error by remember { mutableStateOf("") }
+
+              AlertDialog(
+                  onDismissRequest = onDismiss,
+                  title = { Text(if (task.id == 0L) "新建待办" else "编辑待办") },
+                  text = {
+                      Column(Modifier.verticalScroll(rememberScrollState())) {
+                          Text("标题", style = MaterialTheme.typography.bodySmall)
+                          CompactTextField(title, { title = it }, Modifier.fillMaxWidth(), true, "待办标题")
+                          Spacer(Modifier.height(6.dp))
+                          Text("备注", style = MaterialTheme.typography.bodySmall)
+                          CompactTextArea(note, { note = it }, Modifier.fillMaxWidth(), true, "备注（3行）", minLines = 3)
+                          Spacer(Modifier.height(8.dp))
+                          Text("提醒日期", style = MaterialTheme.typography.bodySmall)
+                          Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) { FixedDateField(dateText, { dateText = it }) }
+                          Spacer(Modifier.height(6.dp))
+                          Text("提醒时间", style = MaterialTheme.typography.bodySmall)
+                          Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) { FixedTimeField(timeText, { timeText = it }) }
+                          if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                          Spacer(Modifier.height(8.dp))
+                          Text("关联阶段（下拉）", style = MaterialTheme.typography.bodySmall)
+                          if (stages.isEmpty()) Text("请先在计时 Tab 创建阶段", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          else StageDropdown(stages, stageKey) { stageKey = it }
+
+                          Spacer(Modifier.height(10.dp))
+                          HorizontalDivider()
+                          Spacer(Modifier.height(6.dp))
+                          Text("提醒方式", style = MaterialTheme.typography.titleSmall)
+                          Row(verticalAlignment = Alignment.CenterVertically) { Text("响铃", Modifier.weight(1f)); Switch(soundOn, { soundOn = it }) }
+                          Row(verticalAlignment = Alignment.CenterVertically) { Text("震动", Modifier.weight(1f)); Switch(vibrateOn, { vibrateOn = it }) }
+                          Row(verticalAlignment = Alignment.CenterVertically) { Text("通知", Modifier.weight(1f)); Switch(notificationOn, { notificationOn = it }) }
+                          if (soundOn) {
+                              Spacer(Modifier.height(4.dp))
+                              Text("铃声类型", style = MaterialTheme.typography.bodySmall)
+                              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                  FilterChip(ringtoneType == 0, { ringtoneType = 0 }, label = { Text("闹钟") })
+                                  FilterChip(ringtoneType == 1, { ringtoneType = 1 }, label = { Text("通知音") })
+                              }
+                              Spacer(Modifier.height(4.dp))
+                              Row(verticalAlignment = Alignment.CenterVertically) {
+                                  Text("响铃时长", Modifier.weight(1f))
+                                  CompactTextField(ringDurationText, { v ->
+                                      ringDurationText = v.filter { it.isDigit() }.take(2)
+                                  }, Modifier.width(48.dp), true, "秒", KeyboardType.Number)
+                                  Spacer(Modifier.width(6.dp))
+                                  Text("秒", style = MaterialTheme.typography.bodySmall)
+                              }
+                          }
+                      }
+                  },
+                  confirmButton = {
+                      TextButton({
+                          if (title.isBlank()) { error = "请填写标题"; return@TextButton }
+                          val date = try { LocalDate.parse(dateText.trim()) } catch (e: Exception) { null }
+                          val time = try { LocalTime.parse(timeText.trim()) } catch (e: Exception) { null }
+                          if (date == null || time == null) error = "日期或时间格式错误"
+                          else {
+                              val dt = LocalDateTime.of(date, time)
+                              val ms = dt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                              val dur = ringDurationText.toIntOrNull() ?: 30
+                              onSave(task.copy(
+                                  title = title.trim(), note = note.trim(), stageKey = stageKey,
+                                  remindSound = soundOn, remindVibrate = vibrateOn,
+                                  remindNotification = notificationOn,
+                                  remindRingtoneType = ringtoneType,
+                                  remindRingDuration = dur
+                              ), ms)
+                          }
+                      }) { Text("保存") }
+                  },
+                  dismissButton = {
+                      Row {
+                          if (task.id != 0L) TextButton({ onSave(task.copy(stageKey = ""), 0L) }) { Text("清除提醒") }
+                          TextButton(onDismiss) { Text("取消") }
+                      }
+                  }
+              )
+          }
+
+          @Composable
+          fun StageDropdown(stages: List<Stage>, selected: String, onSelect: (String) -> Unit) {
+              var expanded by remember { mutableStateOf(false) }
+              val options = listOf("" to "无") + stages.filter { it.name.isNotBlank() }.map {
+                  (if (it.startMin >= 0) it.key() else it.name) to (if (it.startMin >= 0) "${it.name} ${it.key()}" else it.name)
+              }
+              val currentLabel = options.firstOrNull { it.first == selected }?.second ?: "无"
+              Box {
+                  OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().height(36.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                      Text(currentLabel, Modifier.weight(1f), textAlign = TextAlign.Start, fontSize = 13.sp)
+                      Text("▼", fontSize = 11.sp)
+                  }
+                  DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                      options.forEach { (key, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { onSelect(key); expanded = false }) }
+                  }
+              }
+          }
+
+          fun scheduleReminder(ctx: Context, id: Int, title: String, timeMs: Long) {
+              if (timeMs <= System.currentTimeMillis()) return
+              try {
+                  val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+                  val pi = PendingIntent.getBroadcast(ctx, id,
+                      Intent(ctx, ReminderReceiver::class.java).apply { putExtra("id", id); putExtra("title", title) },
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timeMs, pi)
+                      else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timeMs, pi)
+                  } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timeMs, pi)
+              } catch (e: Exception) {}
+          }
+
+          // ============ 日历 Tab ============
+          @Composable
+          fun CalendarTab() {
+              val ctx = LocalContext.current
+              var viewMode by remember { mutableIntStateOf(1) }
+              var anchor by remember { mutableStateOf(LocalDate.now()) }
+              var selected by remember { mutableStateOf(LocalDate.now()) }
+              var tasks by remember { mutableStateOf(Store.loadTasks(ctx)) }
+              var editing by remember { mutableStateOf<Task?>(null) }
+              val formStages = remember { Store.loadStages(ctx) }
+              val loopStages = remember { Store.loadLoopStages(ctx) }
+              val allStages = (formStages + loopStages).filter { it.name.isNotBlank() }
+              val sectionExpanded = remember { mutableStateMapOf("day" to true, "week" to true, "month" to true) }
+
+              fun update(l: List<Task>) { tasks = l; Store.saveTasks(ctx, l) }
+
+              Column(Modifier.fillMaxSize().padding(10.dp)) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      FilterChip(viewMode == 0, { viewMode = 0 }, label = { Text("日") })
+                      Spacer(Modifier.width(4.dp))
+                      FilterChip(viewMode == 1, { viewMode = 1 }, label = { Text("周") })
+                      Spacer(Modifier.width(4.dp))
+                      FilterChip(viewMode == 2, { viewMode = 2 }, label = { Text("月") })
+                      Spacer(Modifier.weight(1f))
+                      TextButton(onClick = { val t = LocalDate.now(); anchor = t; selected = t }) { Text("今天") }
+                      TextButton(onClick = {
+                          val all = sectionExpanded.values.all { it }
+                          sectionExpanded["day"] = !all; sectionExpanded["week"] = !all; sectionExpanded["month"] = !all
+                      }) { Text(if (sectionExpanded.values.all { it }) "全部折叠" else "全部展开") }
+                      IconButton({ editing = Task(0L, "") }) { Icon(Icons.Default.Notifications, contentDescription = "添加") }
+                  }
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      IconButton({ anchor = when (viewMode) { 0 -> anchor.minusDays(1); 1 -> anchor.minusWeeks(1); else -> anchor.minusMonths(1) } }) { Text("‹") }
+                      Text(headerText(viewMode, anchor), Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+                      IconButton({ anchor = when (viewMode) { 0 -> anchor.plusDays(1); 1 -> anchor.plusWeeks(1); else -> anchor.plusMonths(1) } }) { Text("›") }
+                  }
+                  Spacer(Modifier.height(4.dp))
+                  when (viewMode) {
+                      0 -> DayView(selected, tasks) { selected = it; }
+                      1 -> WeekView(anchor, selected, tasks, sectionExpanded["week"] ?: true,
+                          toggleWeek = { sectionExpanded["week"] = !(sectionExpanded["week"] ?: true) },
+                          onSelect = { selected = it },
+                          onEdit = { editing = it })
+                      else -> MonthView(anchor, selected, tasks, sectionExpanded["month"] ?: true,
+                          toggleMonth = { sectionExpanded["month"] = !(sectionExpanded["month"] ?: true) },
+                          onSelect = { selected = it },
+                          onEdit = { editing = it })
+                  }
+              }
+
+              editing?.let { task ->
+                  TaskDialog(task, allStages, onDismiss = { editing = null }) { updated, remindAt ->
+                      val isNew = updated.id == 0L || tasks.none { it.id == updated.id }
+                      val id = if (updated.id == 0L) System.currentTimeMillis() else updated.id
+                      val finalTask = updated.copy(id = id, remindAt = remindAt)
+                      val newList = if (isNew) tasks + finalTask else tasks.map { if (it.id == task.id) finalTask else it }
+                      update(newList)
+                      if (remindAt > 0) scheduleReminder(ctx, id.toInt(), finalTask.title, remindAt)
+                      editing = null
+                  }
+              }
+          }
+
+          fun headerText(mode: Int, anchor: LocalDate): String = when (mode) {
+              0 -> anchor.format(DateTimeFormatter.ofPattern("yyyy年MM月dd日"))
+              1 -> {
+                  val s = anchor.minusDays((anchor.dayOfWeek.value - 1).toLong())
+                  val e = s.plusDays(6)
+                  "${s.monthValue}/${s.dayOfMonth} - ${e.monthValue}/${e.dayOfMonth}"
+              }
+              else -> "${anchor.year}年${anchor.monthValue}月"
+          }
+
+          @Composable
+          fun DayDetails(selected: LocalDate, tasks: List<Task>, onEdit: (Task) -> Unit) {
+              Card(Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(10.dp)) {
+                      Text(selected.format(DateTimeFormatter.ofPattern("yyyy年MM月dd日 EEEE")), style = MaterialTheme.typography.titleMedium)
+                      val lunar = Lunar.fromSolar(selected)
+                      Text("农历 " + Lunar.lunarText(selected), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                      val h = Lunar.legalHoliday(selected)
+                      val sp = Lunar.specialOf(selected)
+                      val lf = Lunar.lunarFestivalFull(lunar)
+                      if (h != null) Text("🎉 $h", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                      if (lf != null) Text("🏮 $lf", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                      if (sp != null) Text("✨ $sp", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                      Text(Lunar.workMark(selected), style = MaterialTheme.typography.bodySmall,
+                          color = if (Lunar.workMark(selected) == "休") MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
+                  }
+              }
+              Spacer(Modifier.height(8.dp))
+              Text("当日待办", style = MaterialTheme.typography.titleMedium)
+              val dayTasks = tasks.filter {
+                  it.remindAt > 0 && java.time.Instant.ofEpochMilli(it.remindAt).atZone(ZoneId.systemDefault()).toLocalDate() == selected
+              }
+              if (dayTasks.isEmpty()) Text("暂无待办", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+              else dayTasks.forEach { e ->
+                  val t = java.time.Instant.ofEpochMilli(e.remindAt).atZone(ZoneId.systemDefault()).toLocalTime()
+                  Card(Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { onEdit(e) }) {
+                      Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                          Text(t.format(DateTimeFormatter.ofPattern("HH:mm")), Modifier.widthIn(min = 52.dp),
+                              fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+                          Text(e.title, modifier = Modifier.weight(1f), textDecoration = if (e.done) TextDecoration.LineThrough else null)
+                          if (e.stageKey.isNotBlank()) Text("🕒 " + e.stageKey, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun CollapsibleHeader(title: String, expanded: Boolean, onToggle: () -> Unit) {
+              Row(Modifier.fillMaxWidth().padding(top = 6.dp).clickable { onToggle() }, verticalAlignment = Alignment.CenterVertically) {
+                  Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                  Text(if (expanded) "▼" else "▶")
+              }
+          }
+
+          @Composable
+          fun DayView(selected: LocalDate, tasks: List<Task>, onSelect: (LocalDate) -> Unit) {
+              Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                  DayDetails(selected, tasks, onEdit = {})
+                  Spacer(Modifier.height(60.dp))
+              }
+          }
+
+          @Composable
+          fun WeekView(anchor: LocalDate, selected: LocalDate, tasks: List<Task>, expanded: Boolean,
+                       toggleWeek: () -> Unit, onSelect: (LocalDate) -> Unit, onEdit: (Task) -> Unit) {
+              val weekStart = anchor.minusDays((anchor.dayOfWeek.value - 1).toLong())
+              val weekEnd = weekStart.plusDays(6)
+              Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                  Row(Modifier.fillMaxWidth()) {
+                      for (i in 0..6) {
+                          val d = weekStart.plusDays(i.toLong())
+                          val isSel = d == selected
+                          val isRest = Lunar.workMark(d) == "休"
+                          val bg = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
+                          val fg = if (isSel) MaterialTheme.colorScheme.onPrimary else if (isRest) Color(0xFFD32F2F) else MaterialTheme.colorScheme.onSurface
+                          Column(Modifier.weight(1f).padding(1.dp).clip(RoundedCornerShape(8.dp))
+                              .background(bg).clickable { onSelect(d) }.padding(vertical = 5.dp),
+                              horizontalAlignment = Alignment.CenterHorizontally) {
+                              Text(dayOfWeekShort(d.dayOfWeek.value), fontSize = 10.sp, color = fg)
+                              Text("${d.dayOfMonth}", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = fg)
+                              Text(Lunar.dayShortLabel(d), fontSize = 9.sp, color = fg, maxLines = 1)
+                          }
+                      }
+                  }
+                  Spacer(Modifier.height(6.dp))
+                  DayDetails(selected, tasks, onEdit)
+                  CollapsibleHeader("本周全部待办", expanded, toggleWeek)
+                  if (expanded) {
+                      val weekTasks = tasks.filter {
+                          if (it.remindAt <= 0) return@filter false
+                          val d = java.time.Instant.ofEpochMilli(it.remindAt).atZone(ZoneId.systemDefault()).toLocalDate()
+                          !d.isBefore(weekStart) && !d.isAfter(weekEnd)
+                      }.sortedBy { it.remindAt }
+                      if (weekTasks.isEmpty()) Text("本周暂无待办", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
+                      else weekTasks.forEach { e ->
+                          Card(Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable { onEdit(e) }) {
+                              Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                  val dt = java.time.Instant.ofEpochMilli(e.remindAt).atZone(ZoneId.systemDefault())
+                                  Text(dt.format(DateTimeFormatter.ofPattern("MM-dd HH:mm")), Modifier.widthIn(min = 100.dp),
+                                      fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                                  Text(e.title, modifier = Modifier.weight(1f), textDecoration = if (e.done) TextDecoration.LineThrough else null, style = MaterialTheme.typography.bodyMedium)
+                              }
+                          }
+                      }
+                  }
+                  Spacer(Modifier.height(60.dp))
+              }
+          }
+
+          @Composable
+          fun MonthView(anchor: LocalDate, selected: LocalDate, tasks: List<Task>, expanded: Boolean,
+                        toggleMonth: () -> Unit, onSelect: (LocalDate) -> Unit, onEdit: (Task) -> Unit) {
+              val ym = YearMonth.of(anchor.year, anchor.monthValue)
+              val firstDay = ym.atDay(1)
+              val startOffset = (firstDay.dayOfWeek.value + 6) % 7
+              val daysInMonth = ym.lengthOfMonth()
+              val rows = (startOffset + daysInMonth + 6) / 7
+              Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                  Row(Modifier.fillMaxWidth()) {
+                      listOf("一","二","三","四","五","六","日").forEach {
+                          Text(it, Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+                      }
+                  }
+                  for (r in 0 until rows) {
+                      Row(Modifier.fillMaxWidth()) {
+                          for (c in 0..6) {
+                              val cellIdx = r * 7 + c
+                              val dayNum = cellIdx - startOffset + 1
+                              if (dayNum in 1..daysInMonth) {
+                                  val d = ym.atDay(dayNum)
+                                  val isSel = d == selected
+                                  val isToday = d == LocalDate.now()
+                                  val isRest = Lunar.workMark(d) == "休"
+                                  val specialShort = Lunar.specialShort(d) ?: Lunar.lunarFestivalShort(Lunar.fromSolar(d))
+                                  val bg = when { isSel -> MaterialTheme.colorScheme.primary; isToday -> MaterialTheme.colorScheme.primaryContainer; else -> MaterialTheme.colorScheme.surface }
+                                  val numColor = when { isSel -> MaterialTheme.colorScheme.onPrimary; isRest -> Color(0xFFD32F2F); else -> MaterialTheme.colorScheme.onSurface }
+                                  val hasEvent = tasks.any { it.remindAt > 0 && java.time.Instant.ofEpochMilli(it.remindAt).atZone(ZoneId.systemDefault()).toLocalDate() == d }
+                                  Column(
+                                      Modifier.weight(1f).aspectRatio(0.9f).padding(1.dp).clip(RoundedCornerShape(5.dp)).background(bg).clickable { onSelect(d) }.padding(1.dp),
+                                      horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+                                  ) {
+                                      Text("$dayNum", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = numColor)
+                                      val sub = specialShort ?: Lunar.dayShortLabel(d)
+                                      val subColor = when { specialShort != null && !isSel -> Color(0xFFD32F2F); else -> if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant }
+                                      Text(sub, fontSize = 8.sp, color = subColor, maxLines = 1)
+                                      if (hasEvent) Box(Modifier.size(3.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
+                                  }
+                              } else Spacer(Modifier.weight(1f).aspectRatio(0.9f).padding(1.dp))
+                          }
+                      }
+                  }
+                  Spacer(Modifier.height(6.dp))
+                  DayDetails(selected, tasks, onEdit)
+                  CollapsibleHeader("本月全部待办", expanded, toggleMonth)
+                  if (expanded) {
+                      val monthStart = ym.atDay(1)
+                      val monthEnd = ym.atEndOfMonth()
+                      val monthTasks = tasks.filter {
+                          if (it.remindAt <= 0) return@filter false
+                          val d = java.time.Instant.ofEpochMilli(it.remindAt).atZone(ZoneId.systemDefault()).toLocalDate()
+                          !d.isBefore(monthStart) && !d.isAfter(monthEnd)
+                      }.sortedBy { it.remindAt }
+                      if (monthTasks.isEmpty()) Text("本月暂无待办", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
+                      else monthTasks.forEach { e ->
+                          Card(Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable { onEdit(e) }) {
+                              Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                  val dt = java.time.Instant.ofEpochMilli(e.remindAt).atZone(ZoneId.systemDefault())
+                                  Text(dt.format(DateTimeFormatter.ofPattern("MM-dd HH:mm")), Modifier.widthIn(min = 100.dp),
+                                      fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                                  Text(e.title, modifier = Modifier.weight(1f), textDecoration = if (e.done) TextDecoration.LineThrough else null, style = MaterialTheme.typography.bodyMedium)
+                              }
+                          }
+                      }
+                  }
+                  Spacer(Modifier.height(60.dp))
+              }
+          }
+
+          fun dayOfWeekShort(d: Int): String = when (d) { 1->"一";2->"二";3->"三";4->"四";5->"五";6->"六";else->"日" }
+          MA_EOF
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk LoopTimer.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoopTimer-apk
+          path: LoopTimer.apk
