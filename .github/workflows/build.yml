@@ -57,8 +57,8 @@ jobs:
                   applicationId = "com.example.looptimer"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 20
-                  versionName = "8.7"
+                  versionCode = 21
+                  versionName = "8.8"
               }
               buildTypes { release { isMinifyEnabled = false } }
               compileOptions {
@@ -95,6 +95,7 @@ jobs:
               <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
               <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
               <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
               <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
               <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
@@ -114,6 +115,7 @@ jobs:
                       android:noHistory="true" android:excludeFromRecents="true"
                       android:launchMode="singleInstance" android:taskAffinity=".ring"
                       android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+                  <service android:name=".AlarmOverlayService" android:exported="false" />
                   <service android:name=".TimerService" android:exported="false" android:foregroundServiceType="specialUse">
                       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Interval timer" />
                   </service>
@@ -576,13 +578,6 @@ jobs:
                   } catch (e: Exception) {}
 
                   try {
-                      val i = Intent(ctx, LaunchActivity::class.java).apply {
-                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-                      }
-                      ctx.startActivity(i)
-                  } catch (e: Exception) {}
-
-                  try {
                       ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).setAction(TimerService.A_FORCE_TICK))
                   } catch (e: Exception) {
                       try { ctx.startService(Intent(ctx, TimerService::class.java).setAction(TimerService.A_FORCE_TICK)) } catch (t: Throwable) {}
@@ -591,38 +586,116 @@ jobs:
           }
           SA_EOF
 
-          cat > app/src/main/java/com/example/looptimer/LaunchActivity.kt <<'LA_EOF'
+          cat > app/src/main/java/com/example/looptimer/AlarmOverlayService.kt <<'AO_EOF'
           package com.example.looptimer
 
+          import android.app.Service
+          import android.content.Context
           import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.PixelFormat
           import android.os.Build
-          import android.os.Bundle
+          import android.os.IBinder
+          import android.provider.Settings
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.View
           import android.view.WindowManager
-          import androidx.activity.ComponentActivity
+          import android.widget.Button
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
 
-          class LaunchActivity : ComponentActivity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                      setShowWhenLocked(true)
-                      setTurnScreenOn(true)
-                  } else {
-                      @Suppress("DEPRECATION")
-                      window.addFlags(
-                          WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                                  or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                      )
+          class AlarmOverlayService : Service() {
+              private var wm: WindowManager? = null
+              private var overlayView: View? = null
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                      stopSelf()
+                      return START_NOT_STICKY
                   }
+                  showOverlay()
+                  return START_NOT_STICKY
+              }
+
+              private fun dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+              private fun showOverlay() {
+                  if (overlayView != null) return
+                  wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+                  val container = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(Color.parseColor("#EE222222"))
+                  }
+
+                  val title = TextView(this).apply {
+                      text = "⏰ 提醒中"
+                      setTextColor(Color.WHITE)
+                      textSize = 28f
+                      gravity = Gravity.CENTER
+                  }
+                  container.addView(title, LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.WRAP_CONTENT,
+                      LinearLayout.LayoutParams.WRAP_CONTENT
+                  ).apply { bottomMargin = dp(32) })
+
+                  val btn = Button(this).apply {
+                      text = "关闭铃声"
+                      setTextColor(Color.WHITE)
+                      textSize = 22f
+                      setBackgroundColor(Color.parseColor("#D32F2F"))
+                      setOnClickListener {
+                          try { TimerService.stopRing(this@AlarmOverlayService) } catch (e: Exception) {}
+                          hideOverlay()
+                      }
+                  }
+                  container.addView(btn, LinearLayout.LayoutParams(dp(240), dp(72)))
+
+                  val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                  else
+                      @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
+
+                  val params = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      type,
+                      WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                          or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                          or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                          or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT
+                  )
                   try {
-                      startActivity(Intent(this, RingActivity::class.java).apply {
-                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                      })
+                      wm?.addView(container, params)
+                      overlayView = container
+                  } catch (e: Exception) {
+                      stopSelf()
+                  }
+              }
+
+              fun hideOverlay() {
+                  try {
+                      overlayView?.let { wm?.removeView(it) }
                   } catch (e: Exception) {}
-                  finish()
-                  overridePendingTransition(0, 0)
+                  overlayView = null
+                  stopSelf()
+              }
+
+              override fun onDestroy() {
+                  try {
+                      overlayView?.let { wm?.removeView(it) }
+                  } catch (e: Exception) {}
+                  overlayView = null
+                  super.onDestroy()
               }
           }
-          LA_EOF
+          AO_EOF
 
           cat > app/src/main/java/com/example/looptimer/ScheduleReceiver.kt <<'SR_EOF'
           package com.example.looptimer
@@ -639,7 +712,6 @@ jobs:
               companion object {
                   const val ACTION_DAILY_START = "looptimer.action.DAILY_START"
                   fun scheduleNext(ctx: Context) {
-                      // 仅按表单首阶段设置每日自动开始，不设结束时间
                       val timed = Store.loadStages(ctx).filter { it.startMin >= 0 }
                       if (timed.isEmpty()) return
                       setAlarmAt(ctx, timed.minOf { it.startMin }, ACTION_DAILY_START, 100)
@@ -705,6 +777,7 @@ jobs:
           import android.os.VibrationEffect
           import android.os.Vibrator
           import android.os.VibratorManager
+          import android.provider.Settings
           import androidx.core.app.NotificationCompat
           import androidx.core.app.NotificationManagerCompat
           import androidx.core.content.ContextCompat
@@ -760,8 +833,8 @@ jobs:
                   const val EXTRA_LOOP = "loop"
                   const val EXTRA_KIND = "kind"
                   const val EXTRA_DELTA = "delta_ms"
-                  private const val CH = "loop_timer_channel_v9"
-                  private const val RING_CH = "loop_timer_ring_v8"
+                  private const val CH = "loop_timer_channel_v10"
+                  private const val RING_CH = "loop_timer_ring_v9"
                   private const val BASE_NOTIF_ID = 1001
                   private const val RING_ID = 2003
                   private val _state = MutableStateFlow<Map<Int, SlotStatus>>(emptyMap())
@@ -887,32 +960,37 @@ jobs:
                   scope.cancel(); super.onDestroy()
               }
 
-              // ================== 追加阶段（关键修复） ==================
+              private fun keyOf(s: Stage): String =
+                  if (s.startMin >= 0) "${s.startMin}|${s.minutes}" else "${s.name}|${s.minutes}"
+
+              // 关键：冲突检测用 startMin+minutes 组合
               private fun appendStages(kind: Int, newList: List<Stage>) {
                   val slot = slots[kind]
                   val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
 
-                  // 1. 丢弃所有已过时（结束时间 <= 现在）的新阶段
                   val (past, notPast) = newList.partition { it.startMin >= 0 && it.startMin + it.minutes <= nowMin }
 
-                  // 2. 检查重复：future 内部 + future 与现有阶段
-                  val futureStartMins = notPast.mapNotNull { if (it.startMin >= 0) it.startMin else null }
-                  val dupInFuture = futureStartMins.groupBy { it }.filter { it.value.size > 1 }.keys
-                  val existingStartMins = mutableSetOf<Int>()
-                  slot?.stages?.forEach { if (it.startMin >= 0) existingStartMins.add(it.startMin) }
-                  val conflictWithExisting = futureStartMins.filter { existingStartMins.contains(it) }.toSet()
+                  // 已有阶段 keys
+                  val existingKeys = mutableSetOf<String>()
+                  (slot?.stages ?: Store.loadStages(this)).forEach {
+                      if (it.startMin >= 0) existingKeys.add(keyOf(it))
+                  }
+                  // 新阶段内部重复
+                  val dupInFuture = notPast.filter { it.startMin >= 0 }
+                      .groupBy { keyOf(it) }.filter { it.value.size > 1 }.keys
+                  // 和现有冲突
+                  val conflictWithExisting = notPast.filter { it.startMin >= 0 && keyOf(it) in existingKeys }.map { keyOf(it) }.toSet()
                   val conflictAll = dupInFuture + conflictWithExisting
 
                   if (conflictAll.isNotEmpty()) {
-                      val conflictDescs = notPast.filter { it.startMin in conflictAll }.map { it.key() }
+                      val msgs = notPast.filter { keyOf(it) in conflictAll }.map { it.key() }.distinct()
                       _appendResult.value = AppendResult(
                           added = 0, skippedPast = past.size,
-                          conflicts = conflictDescs,
-                          message = "以下阶段与现有阶段重复，请重新输入：\n" + conflictDescs.joinToString("\n") { "  ${it}" }
+                          conflicts = msgs,
+                          message = "以下阶段与现有阶段重复，请重新输入：\n" + msgs.joinToString("\n") { "  ${it}" }
                       )
                       return
                   }
-
                   if (notPast.isEmpty()) {
                       _appendResult.value = AppendResult(
                           added = 0, skippedPast = past.size, conflicts = emptyList(),
@@ -921,7 +999,6 @@ jobs:
                       return
                   }
 
-                  // 3. 未运行 / slot 不存在：直接保存到 Store
                   if (slot == null || !slot.running) {
                       val saved = Store.loadStages(this)
                       val merged = mergeLists(saved, notPast)
@@ -933,7 +1010,6 @@ jobs:
                       return
                   }
 
-                  // 4. 运行中：合并到 slot.stages 并重定位当前阶段
                   val currentStage = slot.stages.getOrNull(slot.index)
                   val pendingStage = if (slot.waiting && slot.pendingIndex in slot.stages.indices) slot.stages[slot.pendingIndex] else null
                   val merged = mergeLists(slot.stages, notPast)
@@ -951,7 +1027,6 @@ jobs:
                       }
                       if (ni >= 0) slot.pendingIndex = ni
                   }
-
                   persistSlot(slot)
                   notifySlot(slot)
                   _appendResult.value = AppendResult(
@@ -959,17 +1034,13 @@ jobs:
                       message = "运行中追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时阶段" else ""
                   )
               }
+
               private fun mergeLists(old: List<Stage>, add: List<Stage>): List<Stage> {
                   val result = mutableListOf<Stage>()
-                  val seenStart = mutableSetOf<Int>()
-                  val seenNames = mutableSetOf<String>()
+                  val seenKeys = mutableSetOf<String>()
                   (old + add).forEach { s ->
-                      if (s.startMin >= 0) {
-                          if (seenStart.add(s.startMin)) result.add(s)
-                      } else {
-                          val key = "${s.name}|${s.minutes}"
-                          if (seenNames.add(key)) result.add(s)
-                      }
+                      val k = keyOf(s)
+                      if (seenKeys.add(k)) result.add(s)
                   }
                   return result.sortedBy { if (it.startMin >= 0) it.startMin else Int.MAX_VALUE }
               }
@@ -1133,7 +1204,6 @@ jobs:
                   advanceToNext(kind, slot, fromAlarm = true)
               }
 
-              // 关键：从当前 index 向后推进，处理等待/跳过/开始
               private fun advanceToNext(kind: Int, slot: Slot, fromAlarm: Boolean) {
                   var loops = 0
                   var currentIdx = slot.index
@@ -1260,8 +1330,11 @@ jobs:
                   ringtone = null; ringStopJob?.cancel(); ringStopJob = null
                   try { wakeLock?.release() } catch (e: Exception) {}
                   wakeLock = null
+                  // 关闭悬浮窗
+                  try { stopService(Intent(this, AlarmOverlayService::class.java)) } catch (e: Exception) {}
                   _state.value = _state.value.mapValues { it.value.copy(ringing = false) }
                   NotificationManagerCompat.from(this).cancel(RING_ID)
+                  launchedForKind.clear()
                   if (checkFinished && slots.values.none { it.running }) {
                       releaseTimerWakeLock()
                       stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1381,8 +1454,16 @@ jobs:
 
                   if (notifOn) showRingNotification(kind)
 
-                  // 三兜底：LaunchActivity → RingActivity；直接用 RingActivity 兜底
-                  if (kind !in launchedForKind) {
+                  // 主通道：悬浮窗（如果授予了 SYSTEM_ALERT_WINDOW）
+                  val canOverlay = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)
+                  if (canOverlay && kind !in launchedForKind) {
+                      launchedForKind.add(kind)
+                      try {
+                          ContextCompat.startForegroundService(this, Intent(this, AlarmOverlayService::class.java))
+                      } catch (e: Exception) {}
+                  }
+                  // 兜底：Activity
+                  if (kind !in launchedForKind || !canOverlay) {
                       launchedForKind.add(kind)
                       try {
                           startActivity(Intent(this, LaunchActivity::class.java).apply {
@@ -1402,12 +1483,6 @@ jobs:
                       ringStopJob = scope.launch {
                           delay(ringDur * 1000L)
                           stopRingtone()
-                          launchedForKind.remove(kind)
-                      }
-                  } else {
-                      scope.launch {
-                          delay(60_000L)
-                          launchedForKind.remove(kind)
                       }
                   }
               }
@@ -1518,6 +1593,39 @@ jobs:
               private fun kindName(kind: Int) = when (kind) { 0 -> "循环"; 1 -> "自由"; else -> "表单" }
           }
           TS_EOF
+
+          cat > app/src/main/java/com/example/looptimer/LaunchActivity.kt <<'LA_EOF'
+          package com.example.looptimer
+
+          import android.content.Intent
+          import android.os.Build
+          import android.os.Bundle
+          import android.view.WindowManager
+          import androidx.activity.ComponentActivity
+
+          class LaunchActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                      setShowWhenLocked(true)
+                      setTurnScreenOn(true)
+                  } else {
+                      @Suppress("DEPRECATION")
+                      window.addFlags(
+                          WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                                  or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                      )
+                  }
+                  try {
+                      startActivity(Intent(this, RingActivity::class.java).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                      })
+                  } catch (e: Exception) {}
+                  finish()
+                  overridePendingTransition(0, 0)
+              }
+          }
+          LA_EOF
 
           cat > app/src/main/java/com/example/looptimer/RingActivity.kt <<'RA_EOF'
           package com.example.looptimer
@@ -1793,28 +1901,34 @@ jobs:
           }
 
           @Composable
-          fun FullScreenIntentCheck() {
+          fun PermissionsCheck() {
               val ctx = LocalContext.current
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                  var needsPermission by remember { mutableStateOf(false) }
-                  LaunchedEffect(Unit) {
+              var needsFsi by remember { mutableStateOf(false) }
+              var needsOverlay by remember { mutableStateOf(false) }
+              LaunchedEffect(Unit) {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       try {
                           val nm = ctx.getSystemService(NotificationManager::class.java)
-                          needsPermission = nm?.canUseFullScreenIntent()?.not() ?: false
-                      } catch (e: Exception) { needsPermission = false }
+                          needsFsi = nm?.canUseFullScreenIntent()?.not() ?: false
+                      } catch (e: Exception) { needsFsi = false }
                   }
-                  if (needsPermission) {
-                      Card(Modifier.fillMaxWidth(),
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                      needsOverlay = !Settings.canDrawOverlays(ctx)
+                  }
+              }
+              Column(Modifier.fillMaxWidth()) {
+                  if (needsOverlay) {
+                      Card(Modifier.fillMaxWidth().padding(bottom = 4.dp),
                           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                           Column(Modifier.padding(10.dp)) {
-                              Text("⚠️ 需要「全屏通知」权限", style = MaterialTheme.typography.titleSmall,
+                              Text("⚠️ 需要「悬浮窗」权限（锁屏自动弹窗必开）", style = MaterialTheme.typography.titleSmall,
                                   color = MaterialTheme.colorScheme.onErrorContainer)
-                              Text("否则锁屏到点无法自动弹窗，只能看到通知。", style = MaterialTheme.typography.bodySmall,
+                              Text("否则锁屏到点只能看到通知，不会自动弹窗。", style = MaterialTheme.typography.bodySmall,
                                   color = MaterialTheme.colorScheme.onErrorContainer)
                               Spacer(Modifier.height(6.dp))
                               Button(onClick = {
                                   try {
-                                      ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                      ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
                                           data = Uri.parse("package:${ctx.packageName}")
                                           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                       })
@@ -1826,6 +1940,24 @@ jobs:
                                           })
                                       } catch (t: Throwable) {}
                                   }
+                              }) { Text("去开启") }
+                          }
+                      }
+                  }
+                  if (needsFsi) {
+                      Card(Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                          Column(Modifier.padding(10.dp)) {
+                              Text("⚠️ 需要「全屏通知」权限", style = MaterialTheme.typography.titleSmall,
+                                  color = MaterialTheme.colorScheme.onErrorContainer)
+                              Spacer(Modifier.height(6.dp))
+                              Button(onClick = {
+                                  try {
+                                      ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                          data = Uri.parse("package:${ctx.packageName}")
+                                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      })
+                                  } catch (e: Exception) {}
                               }) { Text("去开启") }
                           }
                       }
@@ -1858,7 +1990,7 @@ jobs:
               var loopEnabled by remember { mutableStateOf(Store.loadLoop(ctx)) }
               LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
                   horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  item { FullScreenIntentCheck() }
+                  item { PermissionsCheck() }
                   item { SlotCard(0, "循环模式", slots[0]) { kind, _ ->
                       TimerService.start(ctx, kind, loopStages, loopEnabled)
                   } }
@@ -1876,7 +2008,7 @@ jobs:
               var freeMinutes by remember { mutableIntStateOf(Store.loadFree(ctx)) }
               LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
                   horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  item { FullScreenIntentCheck() }
+                  item { PermissionsCheck() }
                   item { SlotCard(1, "自由", slots[1]) { kind, _ ->
                       TimerService.start(ctx, kind, listOf(Stage("自由计时", freeMinutes)), false)
                   } }
@@ -1896,12 +2028,14 @@ jobs:
               val running = slots[2]?.running == true
 
               LaunchedEffect(appendResult) {
-                  // 只要 appendResult 非空就弹窗（在弹窗按钮里清除）
+                  if (appendResult != null && appendResult!!.added > 0) {
+                      formStages = Store.loadStages(ctx)
+                  }
               }
 
               LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
                   horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  item { FullScreenIntentCheck() }
+                  item { PermissionsCheck() }
                   item { SlotCard(2, "表单循环", slots[2]) { kind, _ ->
                       TimerService.start(ctx, kind, formStages, false)
                   } }
@@ -1922,10 +2056,8 @@ jobs:
                           val gen = fillSchedule(s, e, template)
                           Store.saveLastTemplate(ctx, gen)
                           if (running) {
-                              // 运行中：交给服务处理（去重 + 冲突校验）
                               TimerService.append(ctx, 2, gen)
                           } else {
-                              // 未运行：本地合并到 Store
                               val merged = mergeStages(formStages, gen)
                               formStages = merged
                               Store.saveStages(ctx, merged)
@@ -1942,9 +2074,7 @@ jobs:
                       text = { Text(result.message) },
                       confirmButton = {
                           TextButton(onClick = {
-                              if (result.added > 0 && !running) {
-                                  formStages = Store.loadStages(ctx)
-                              }
+                              if (result.added > 0) formStages = Store.loadStages(ctx)
                               TimerService.clearAppendResult()
                           }) { Text("确定") }
                       }
@@ -2171,15 +2301,10 @@ jobs:
 
           fun mergeStages(old: List<Stage>, add: List<Stage>): List<Stage> {
               val result = mutableListOf<Stage>()
-              val seenStart = mutableSetOf<Int>()
-              val seenNames = mutableSetOf<String>()
+              val seenKeys = mutableSetOf<String>()
               (old + add).forEach { s ->
-                  if (s.startMin >= 0) {
-                      if (seenStart.add(s.startMin)) result.add(s)
-                  } else {
-                      val key = "${s.name}|${s.minutes}"
-                      if (seenNames.add(key)) result.add(s)
-                  }
+                  val key = if (s.startMin >= 0) "${s.startMin}|${s.minutes}" else "${s.name}|${s.minutes}"
+                  if (seenKeys.add(key)) result.add(s)
               }
               return result.sortedBy { if (it.startMin >= 0) it.startMin else Int.MAX_VALUE }
           }
