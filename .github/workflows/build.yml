@@ -57,8 +57,8 @@ jobs:
                   applicationId = "com.example.looptimer"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 21
-                  versionName = "8.8"
+                  versionCode = 22
+                  versionName = "9.0"
               }
               buildTypes { release { isMinifyEnabled = false } }
               compileOptions {
@@ -561,6 +561,7 @@ jobs:
           import android.content.Context
           import android.content.Intent
           import android.os.PowerManager
+          import android.provider.Settings
           import androidx.core.content.ContextCompat
 
           class StageAlarmReceiver : BroadcastReceiver() {
@@ -575,6 +576,19 @@ jobs:
                           "LoopTimer::StageAlarm"
                       )
                       wl?.acquire(10_000L)
+                  } catch (e: Exception) {}
+
+                  // 三路并行：广播里直接拉 RingActivity（系统闹钟广播有特权）+ 悬浮窗 + TimerService
+                  try {
+                      ctx.startActivity(Intent(ctx, RingActivity::class.java).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                      })
+                  } catch (e: Exception) {}
+
+                  try {
+                      if (Settings.canDrawOverlays(ctx)) {
+                          ContextCompat.startForegroundService(ctx, Intent(ctx, AlarmOverlayService::class.java))
+                      }
                   } catch (e: Exception) {}
 
                   try {
@@ -602,7 +616,6 @@ jobs:
           import android.view.View
           import android.view.WindowManager
           import android.widget.Button
-          import android.widget.FrameLayout
           import android.widget.LinearLayout
           import android.widget.TextView
 
@@ -621,7 +634,9 @@ jobs:
                   return START_NOT_STICKY
               }
 
-              private fun dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+              private fun dp(v: Int): Int = TypedValue.applyDimension(
+                  TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics
+              ).toInt()
 
               private fun showOverlay() {
                   if (overlayView != null) return
@@ -833,8 +848,8 @@ jobs:
                   const val EXTRA_LOOP = "loop"
                   const val EXTRA_KIND = "kind"
                   const val EXTRA_DELTA = "delta_ms"
-                  private const val CH = "loop_timer_channel_v10"
-                  private const val RING_CH = "loop_timer_ring_v9"
+                  private const val CH = "loop_timer_channel_v11"
+                  private const val RING_CH = "loop_timer_ring_v10"
                   private const val BASE_NOTIF_ID = 1001
                   private const val RING_ID = 2003
                   private val _state = MutableStateFlow<Map<Int, SlotStatus>>(emptyMap())
@@ -897,7 +912,6 @@ jobs:
               private var ringStopJob: Job? = null
               private var wakeLock: PowerManager.WakeLock? = null
               private var timerWakeLock: PowerManager.WakeLock? = null
-              private var launchedForKind = mutableSetOf<Int>()
 
               override fun onBind(intent: Intent?): IBinder? = null
               override fun onCreate() { super.onCreate(); createChannels() }
@@ -925,7 +939,6 @@ jobs:
                   when (intent.action) {
                       A_START -> {
                           stopRingtone(checkFinished = false)
-                          launchedForKind.clear()
                           val list = decode(intent.getStringExtra(EXTRA_STAGES))
                           if (list.isEmpty()) return START_STICKY
                           stopTicker(kind)
@@ -963,22 +976,17 @@ jobs:
               private fun keyOf(s: Stage): String =
                   if (s.startMin >= 0) "${s.startMin}|${s.minutes}" else "${s.name}|${s.minutes}"
 
-              // 关键：冲突检测用 startMin+minutes 组合
               private fun appendStages(kind: Int, newList: List<Stage>) {
                   val slot = slots[kind]
                   val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
 
                   val (past, notPast) = newList.partition { it.startMin >= 0 && it.startMin + it.minutes <= nowMin }
-
-                  // 已有阶段 keys
                   val existingKeys = mutableSetOf<String>()
                   (slot?.stages ?: Store.loadStages(this)).forEach {
                       if (it.startMin >= 0) existingKeys.add(keyOf(it))
                   }
-                  // 新阶段内部重复
                   val dupInFuture = notPast.filter { it.startMin >= 0 }
                       .groupBy { keyOf(it) }.filter { it.value.size > 1 }.keys
-                  // 和现有冲突
                   val conflictWithExisting = notPast.filter { it.startMin >= 0 && keyOf(it) in existingKeys }.map { keyOf(it) }.toSet()
                   val conflictAll = dupInFuture + conflictWithExisting
 
@@ -1014,6 +1022,8 @@ jobs:
                   val pendingStage = if (slot.waiting && slot.pendingIndex in slot.stages.indices) slot.stages[slot.pendingIndex] else null
                   val merged = mergeLists(slot.stages, notPast)
                   slot.stages = merged
+                  // 关键：运行中也写 Store，UI 才能同步
+                  Store.saveStages(this, merged)
 
                   if (currentStage != null) {
                       val ni = merged.indexOfFirst {
@@ -1296,13 +1306,14 @@ jobs:
                   }
               }
 
+              // 关键：showPi 直接指 RingActivity
               private fun setSlotAlarm(kind: Int, triggerAt: Long) {
                   val am = getSystemService(AlarmManager::class.java) ?: return
                   val op = PendingIntent.getBroadcast(this, 300 + kind,
                       Intent(this, StageAlarmReceiver::class.java),
                       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                   val showPi = PendingIntent.getActivity(this, 400 + kind,
-                      Intent(this, LaunchActivity::class.java).apply {
+                      Intent(this, RingActivity::class.java).apply {
                           flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                       },
                       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -1330,11 +1341,9 @@ jobs:
                   ringtone = null; ringStopJob?.cancel(); ringStopJob = null
                   try { wakeLock?.release() } catch (e: Exception) {}
                   wakeLock = null
-                  // 关闭悬浮窗
                   try { stopService(Intent(this, AlarmOverlayService::class.java)) } catch (e: Exception) {}
                   _state.value = _state.value.mapValues { it.value.copy(ringing = false) }
                   NotificationManagerCompat.from(this).cancel(RING_ID)
-                  launchedForKind.clear()
                   if (checkFinished && slots.values.none { it.running }) {
                       releaseTimerWakeLock()
                       stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1393,6 +1402,7 @@ jobs:
                   return Store.loadTasks(this).filter { it.stageKey == key && !it.done }
               }
 
+              // 关键：四路并行
               private fun playAlarm(kind: Int) {
                   val soundOn = Store.loadSoundFor(this, kind)
                   val vibrateOn = Store.loadVibrateFor(this, kind)
@@ -1452,30 +1462,28 @@ jobs:
                       } catch (e: Exception) {}
                   }
 
+                  // 1) fullScreenIntent 通知
                   if (notifOn) showRingNotification(kind)
 
-                  // 主通道：悬浮窗（如果授予了 SYSTEM_ALERT_WINDOW）
-                  val canOverlay = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)
-                  if (canOverlay && kind !in launchedForKind) {
-                      launchedForKind.add(kind)
-                      try {
+                  // 2) 悬浮窗
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
                           ContextCompat.startForegroundService(this, Intent(this, AlarmOverlayService::class.java))
-                      } catch (e: Exception) {}
-                  }
-                  // 兜底：Activity
-                  if (kind !in launchedForKind || !canOverlay) {
-                      launchedForKind.add(kind)
+                      }
+                  } catch (e: Exception) {}
+
+                  // 3) 直接 startActivity(RingActivity)
+                  try {
+                      startActivity(Intent(this, RingActivity::class.java).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                      })
+                  } catch (e: Exception) {
+                      // 4) 兜底 LaunchActivity
                       try {
                           startActivity(Intent(this, LaunchActivity::class.java).apply {
                               addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
                           })
-                      } catch (e: Exception) {
-                          try {
-                              startActivity(Intent(this, RingActivity::class.java).apply {
-                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-                              })
-                          } catch (t: Throwable) {}
-                      }
+                      } catch (t: Throwable) {}
                   }
 
                   ringStopJob?.cancel()
@@ -2024,13 +2032,18 @@ jobs:
               val appendResult by TimerService.appendResult.collectAsState()
               var formStages by remember { mutableStateOf(Store.loadStages(ctx)) }
               var scheduleEnabled by remember { mutableStateOf(Store.loadScheduleEnabled(ctx)) }
+              var editingIndex by remember { mutableStateOf(-1) }
               val loopStages = remember { Store.loadLoopStages(ctx) }
-              val running = slots[2]?.running == true
+              // 关键：只用 running 作为重组触发，避免 200ms 重组全页
+              val running by remember { derivedStateOf { slots[2]?.running == true } }
 
               LaunchedEffect(appendResult) {
                   if (appendResult != null && appendResult!!.added > 0) {
                       formStages = Store.loadStages(ctx)
                   }
+              }
+              LaunchedEffect(running) {
+                  formStages = Store.loadStages(ctx)
               }
 
               LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
@@ -2040,12 +2053,17 @@ jobs:
                       TimerService.start(ctx, kind, formStages, false)
                   } }
                   item { FormPanelHeader(formStages.size, running,
-                      onAdd = { formStages = formStages + Stage("阶段${formStages.size + 1}", 10, 0); Store.saveStages(ctx, formStages) },
-                      onClear = { formStages = emptyList(); Store.saveStages(ctx, formStages) }) }
-                  itemsIndexed(formStages, key = { i, s -> "${s.startMin}_${s.name}_$i" }) { i, st ->
-                      FormStageCard(st, running,
-                          onChange = { u -> formStages = formStages.toMutableList().also { it[i] = u }; Store.saveStages(ctx, formStages) },
-                          onDelete = { formStages = formStages.toMutableList().also { it.removeAt(i) }; Store.saveStages(ctx, formStages) })
+                      onAdd = {
+                          formStages = formStages + Stage("阶段${formStages.size + 1}", 10, 0)
+                          Store.saveStages(ctx, formStages)
+                      },
+                      onClear = {
+                          formStages = emptyList()
+                          Store.saveStages(ctx, formStages)
+                      }) }
+                  // 关键：只读列表，不塞 TextField，50 个也不卡
+                  itemsIndexed(formStages, key = { i, _ -> i }) { i, st ->
+                      FormStageReadOnly(st, onClick = if (running) null else { { editingIndex = i } })
                   }
                   item { FormPanelFooter(formStages, loopStages, scheduleEnabled, running,
                       onScheduleChange = {
@@ -2067,6 +2085,24 @@ jobs:
                   item { ReminderSettings(2) }
               }
 
+              if (editingIndex in formStages.indices) {
+                  val st = formStages[editingIndex]
+                  FormStageEditDialog(
+                      stage = st,
+                      onDismiss = { editingIndex = -1 },
+                      onSave = { updated ->
+                          formStages = formStages.toMutableList().also { it[editingIndex] = updated }
+                          Store.saveStages(ctx, formStages)
+                          editingIndex = -1
+                      },
+                      onDelete = {
+                          formStages = formStages.toMutableList().also { it.removeAt(editingIndex) }
+                          Store.saveStages(ctx, formStages)
+                          editingIndex = -1
+                      }
+                  )
+              }
+
               appendResult?.let { result ->
                   AlertDialog(
                       onDismissRequest = { TimerService.clearAppendResult() },
@@ -2080,6 +2116,66 @@ jobs:
                       }
                   )
               }
+          }
+
+          @Composable
+          fun FormStageReadOnly(st: Stage, onClick: (() -> Unit)?) {
+              val modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+              Card(Modifier.fillMaxWidth().padding(vertical = 1.dp).then(modifier)) {
+                  Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                      Column(Modifier.weight(1f)) {
+                          Text(st.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                          Text(
+                              if (st.startMin >= 0) "${formatHm(st.startMin)} → ${formatHm(st.startMin + st.minutes)}  ${st.minutes}分"
+                              else "无时间  ${st.minutes}分",
+                              fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                          )
+                      }
+                      if (onClick != null) Text("✎", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                  }
+              }
+          }
+
+          @Composable
+          fun FormStageEditDialog(stage: Stage, onDismiss: () -> Unit, onSave: (Stage) -> Unit, onDelete: () -> Unit) {
+              var name by remember(stage) { mutableStateOf(stage.name) }
+              var startText by remember(stage) { mutableStateOf(if (stage.startMin >= 0) formatHm(stage.startMin) else "08:00") }
+              var endText by remember(stage) { mutableStateOf(if (stage.startMin >= 0) formatHm(stage.startMin + stage.minutes) else "08:30") }
+              var error by remember { mutableStateOf("") }
+
+              AlertDialog(
+                  onDismissRequest = onDismiss,
+                  title = { Text("编辑阶段") },
+                  text = {
+                      Column {
+                          Text("名称", style = MaterialTheme.typography.bodySmall)
+                          CompactTextField(name, { name = it }, Modifier.fillMaxWidth(), true, "阶段名称")
+                          Spacer(Modifier.height(8.dp))
+                          Text("开始时间", style = MaterialTheme.typography.bodySmall)
+                          FixedTimeField(startText, { startText = it }, true)
+                          Spacer(Modifier.height(6.dp))
+                          Text("结束时间", style = MaterialTheme.typography.bodySmall)
+                          FixedTimeField(endText, { endText = it }, true)
+                          if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                      }
+                  },
+                  confirmButton = {
+                      TextButton({
+                          val s = parseHm(startText)
+                          val e = parseHm(endText)
+                          if (name.isBlank()) error = "请填写名称"
+                          else if (s == null || e == null) error = "时间格式错误"
+                          else if (s >= e) error = "结束必须晚于开始"
+                          else onSave(stage.copy(name = name.trim(), startMin = s, minutes = e - s))
+                      }) { Text("保存") }
+                  },
+                  dismissButton = {
+                      Row {
+                          TextButton(onClick = onDelete) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                          TextButton(onDismiss) { Text("取消") }
+                      }
+                  }
+              )
           }
 
           @Composable
@@ -2178,7 +2274,7 @@ jobs:
           @Composable
           fun LoopConfig(loopStages: List<Stage>, loopEnabled: Boolean,
                          onStagesChange: (List<Stage>) -> Unit, onLoopChange: (Boolean) -> Unit) {
-              val running = (TimerService.state.collectAsState().value[0]?.running == true)
+              val running by remember { derivedStateOf { TimerService.state.value[0]?.running == true } }
               val smallStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
               Card(Modifier.fillMaxWidth()) {
                   Column(Modifier.padding(10.dp)) {
@@ -2216,7 +2312,7 @@ jobs:
 
           @Composable
           fun FreeConfig(freeMinutes: Int, onMinutesChange: (Int) -> Unit) {
-              val running = (TimerService.state.collectAsState().value[1]?.running == true)
+              val running by remember { derivedStateOf { TimerService.state.value[1]?.running == true } }
               Card(Modifier.fillMaxWidth()) {
                   Column(Modifier.padding(10.dp)) {
                       Text("时长（不循环）", style = MaterialTheme.typography.titleSmall)
@@ -2233,39 +2329,6 @@ jobs:
                       Text("表单阶段 ($count)", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                       TextButton(onClick = onAdd, enabled = !running && count < 50) { Text("+ 手动") }
                       TextButton(onClick = onClear, enabled = !running && count > 0) { Text("清空", color = MaterialTheme.colorScheme.error) }
-                  }
-              }
-          }
-
-          @Composable
-          fun FormStageCard(st: Stage, running: Boolean, onChange: (Stage) -> Unit, onDelete: () -> Unit) {
-              val smallStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
-              Card(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
-                  Column(Modifier.padding(5.dp)) {
-                      Row(verticalAlignment = Alignment.CenterVertically) {
-                          CompactTextField(st.name, { v -> onChange(st.copy(name = v)) },
-                              Modifier.weight(1f), !running, "名称", KeyboardType.Text, smallStyle)
-                          IconButton(onDelete, enabled = !running, modifier = Modifier.size(26.dp)) {
-                              Icon(Icons.Default.Delete, contentDescription = "删", modifier = Modifier.size(15.dp))
-                          }
-                      }
-                      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                          val startStr = if (st.startMin >= 0) formatHm(st.startMin) else "00:00"
-                          val endStr = if (st.startMin >= 0) formatHm(st.startMin + st.minutes) else "00:00"
-                          FixedTimeField(startStr, { v ->
-                              parseHm(v)?.let { onChange(st.copy(startMin = it)) }
-                          }, !running, smallStyle)
-                          Text("→", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                          FixedTimeField(endStr, { v ->
-                              val end = parseHm(v)
-                              if (end != null && st.startMin >= 0) {
-                                  val newMin = ((end - st.startMin) % 1440 + 1440) % 1440
-                                  if (newMin > 0) onChange(st.copy(minutes = newMin))
-                              }
-                          }, !running, smallStyle)
-                          Spacer(Modifier.weight(1f))
-                          Text("共 ${st.minutes}分", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                      }
                   }
               }
           }
