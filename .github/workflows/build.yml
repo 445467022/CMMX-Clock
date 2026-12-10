@@ -57,8 +57,8 @@ jobs:
                   applicationId = "com.example.looptimer"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 22
-                  versionName = "9.0"
+                  versionCode = 23
+                  versionName = "9.1"
               }
               buildTypes { release { isMinifyEnabled = false } }
               compileOptions {
@@ -115,7 +115,9 @@ jobs:
                       android:noHistory="true" android:excludeFromRecents="true"
                       android:launchMode="singleInstance" android:taskAffinity=".ring"
                       android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-                  <service android:name=".AlarmOverlayService" android:exported="false" />
+                  <service android:name=".AlarmOverlayService" android:exported="false" android:foregroundServiceType="specialUse">
+                      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Alarm overlay display" />
+                  </service>
                   <service android:name=".TimerService" android:exported="false" android:foregroundServiceType="specialUse">
                       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Interval timer" />
                   </service>
@@ -174,9 +176,11 @@ jobs:
                   } catch (e: Exception) { emptyList() }
               }
               fun saveStages(c: Context, l: List<Stage>) {
-                  val a = JSONArray()
-                  l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes).put("startMin", it.startMin)) }
-                  sp(c).edit().putString("stages", a.toString()).apply()
+                  try {
+                      val a = JSONArray()
+                      l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes).put("startMin", it.startMin)) }
+                      sp(c).edit().putString("stages", a.toString()).apply()
+                  } catch (e: Exception) {}
               }
 
               fun loadLoopStages(c: Context): List<Stage> {
@@ -191,9 +195,11 @@ jobs:
                   } catch (e: Exception) { defaultLoopStages() }
               }
               fun saveLoopStages(c: Context, l: List<Stage>) {
-                  val a = JSONArray()
-                  l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes)) }
-                  sp(c).edit().putString("loop_stages", a.toString()).apply()
+                  try {
+                      val a = JSONArray()
+                      l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes)) }
+                      sp(c).edit().putString("loop_stages", a.toString()).apply()
+                  } catch (e: Exception) {}
               }
               private fun defaultLoopStages() = listOf(Stage("工作", 30), Stage("休息", 5))
 
@@ -208,9 +214,11 @@ jobs:
                   } catch (e: Exception) { emptyList() }
               }
               fun saveLastTemplate(c: Context, l: List<Stage>) {
-                  val a = JSONArray()
-                  l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes)) }
-                  sp(c).edit().putString("last_template", a.toString()).apply()
+                  try {
+                      val a = JSONArray()
+                      l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes)) }
+                      sp(c).edit().putString("last_template", a.toString()).apply()
+                  } catch (e: Exception) {}
               }
 
               fun loadLoop(c: Context) = sp(c).getBoolean("loop", true)
@@ -260,16 +268,18 @@ jobs:
                   } catch (e: Exception) { emptyList() }
               }
               fun saveTasks(c: Context, l: List<Task>) {
-                  val a = JSONArray()
-                  l.forEach {
-                      a.put(JSONObject().put("id", it.id).put("title", it.title).put("done", it.done)
-                          .put("remindAt", it.remindAt).put("stageKey", it.stageKey).put("note", it.note)
-                          .put("remindSound", it.remindSound).put("remindVibrate", it.remindVibrate)
-                          .put("remindNotification", it.remindNotification)
-                          .put("remindRingtoneType", it.remindRingtoneType)
-                          .put("remindRingDuration", it.remindRingDuration))
-                  }
-                  sp(c).edit().putString("tasks", a.toString()).apply()
+                  try {
+                      val a = JSONArray()
+                      l.forEach {
+                          a.put(JSONObject().put("id", it.id).put("title", it.title).put("done", it.done)
+                              .put("remindAt", it.remindAt).put("stageKey", it.stageKey).put("note", it.note)
+                              .put("remindSound", it.remindSound).put("remindVibrate", it.remindVibrate)
+                              .put("remindNotification", it.remindNotification)
+                              .put("remindRingtoneType", it.remindRingtoneType)
+                              .put("remindRingDuration", it.remindRingDuration))
+                      }
+                      sp(c).edit().putString("tasks", a.toString()).apply()
+                  } catch (e: Exception) {}
               }
 
               fun saveSlotState(c: Context, kind: Int, json: String) = sp(c).edit().putString("slot_$kind", json).apply()
@@ -480,76 +490,78 @@ jobs:
 
           class ReminderReceiver : BroadcastReceiver() {
               override fun onReceive(ctx: Context, intent: Intent) {
-                  val id = intent.getIntExtra("id", 1)
-                  val title = intent.getStringExtra("title") ?: "提醒"
-                  val task = Store.loadTasks(ctx).find { it.id == id.toLong() }
-                  val soundEnabled = task?.remindSound ?: Store.loadSound(ctx)
-                  val vibrateEnabled = task?.remindVibrate ?: Store.loadVibrate(ctx)
-                  val notificationEnabled = task?.remindNotification ?: Store.loadNotification(ctx)
-                  val ringtoneType = task?.remindRingtoneType ?: Store.loadRingtoneType(ctx)
-                  val ringDuration = task?.remindRingDuration ?: Store.loadRingDuration(ctx)
+                  try {
+                      val id = intent.getIntExtra("id", 1)
+                      val title = intent.getStringExtra("title") ?: "提醒"
+                      val task = Store.loadTasks(ctx).find { it.id == id.toLong() }
+                      val soundEnabled = task?.remindSound ?: Store.loadSound(ctx)
+                      val vibrateEnabled = task?.remindVibrate ?: Store.loadVibrate(ctx)
+                      val notificationEnabled = task?.remindNotification ?: Store.loadNotification(ctx)
+                      val ringtoneType = task?.remindRingtoneType ?: Store.loadRingtoneType(ctx)
+                      val ringDuration = task?.remindRingDuration ?: Store.loadRingDuration(ctx)
 
-                  val channel = "reminder_channel_v2"
-                  val mgr = ctx.getSystemService(NotificationManager::class.java)
-                  if (mgr.getNotificationChannel(channel) == null) {
-                      mgr.createNotificationChannel(NotificationChannel(channel, "待办提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                          setSound(null, null)
-                          lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
-                      })
-                  }
-                  val pi = PendingIntent.getActivity(ctx, id,
-                      Intent(ctx, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
-                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                  if (notificationEnabled) {
-                      val n = NotificationCompat.Builder(ctx, channel)
-                          .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                          .setContentTitle("⏰ $title").setContentText("时间到了！")
-                          .setContentIntent(pi).setAutoCancel(true)
-                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                          .setPriority(NotificationCompat.PRIORITY_HIGH).setSilent(true).build()
-                      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                          ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                          NotificationManagerCompat.from(ctx).notify(id, n)
+                      val channel = "reminder_channel_v2"
+                      val mgr = ctx.getSystemService(NotificationManager::class.java)
+                      if (mgr?.getNotificationChannel(channel) == null) {
+                          mgr?.createNotificationChannel(NotificationChannel(channel, "待办提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                              setSound(null, null)
+                              lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                          })
                       }
-                  }
+                      val pi = PendingIntent.getActivity(ctx, id,
+                          Intent(ctx, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      if (notificationEnabled) {
+                          val n = NotificationCompat.Builder(ctx, channel)
+                              .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                              .setContentTitle("⏰ $title").setContentText("时间到了！")
+                              .setContentIntent(pi).setAutoCancel(true)
+                              .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                              .setPriority(NotificationCompat.PRIORITY_HIGH).setSilent(true).build()
+                          if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                              ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                              NotificationManagerCompat.from(ctx).notify(id, n)
+                          }
+                      }
 
-                  if (soundEnabled) {
-                      try {
-                          val type = if (ringtoneType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
-                          val uri = RingtoneManager.getDefaultUri(type)
-                              ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                              ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                          if (uri != null) {
-                              val mp = MediaPlayer().apply {
-                                  setAudioAttributes(AudioAttributes.Builder()
-                                      .setUsage(if (ringtoneType == 1) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
-                                      .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                                  setDataSource(ctx, uri)
-                                  isLooping = false
-                                  prepare()
-                                  start()
+                      if (soundEnabled) {
+                          try {
+                              val type = if (ringtoneType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
+                              val uri = RingtoneManager.getDefaultUri(type)
+                                  ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                  ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                              if (uri != null) {
+                                  val mp = MediaPlayer().apply {
+                                      setAudioAttributes(AudioAttributes.Builder()
+                                          .setUsage(if (ringtoneType == 1) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
+                                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                                      setDataSource(ctx, uri)
+                                      isLooping = false
+                                      prepare()
+                                      start()
+                                  }
+                                  val pendingResult = goAsync()
+                                  val dur = if (ringDuration <= 0) 30 else ringDuration.coerceAtMost(30)
+                                  Handler(Looper.getMainLooper()).postDelayed({
+                                      try { mp.stop(); mp.release() } catch (e: Exception) {}
+                                      pendingResult.finish()
+                                  }, dur * 1000L)
                               }
-                              val pendingResult = goAsync()
-                              val dur = if (ringDuration <= 0) 30 else ringDuration.coerceAtMost(30)
-                              Handler(Looper.getMainLooper()).postDelayed({
-                                  try { mp.stop(); mp.release() } catch (e: Exception) {}
-                                  pendingResult.finish()
-                              }, dur * 1000L)
-                          }
-                      } catch (e: Exception) {}
-                  }
+                          } catch (e: Throwable) {}
+                      }
 
-                  if (vibrateEnabled) {
-                      try {
-                          val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                              ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
-                          } else {
-                              @Suppress("DEPRECATION")
-                              ctx.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(pattern, -1))
-                          }
-                      } catch (e: Exception) {}
-                  }
+                      if (vibrateEnabled) {
+                          try {
+                              val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                  ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                              } else {
+                                  @Suppress("DEPRECATION")
+                                  ctx.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                              }
+                          } catch (e: Throwable) {}
+                      }
+                  } catch (e: Throwable) {}
               }
           }
           RR_EOF
@@ -576,24 +588,32 @@ jobs:
                           "LoopTimer::StageAlarm"
                       )
                       wl?.acquire(10_000L)
-                  } catch (e: Exception) {}
+                  } catch (e: Throwable) {}
 
-                  // 三路并行：广播里直接拉 RingActivity（系统闹钟广播有特权）+ 悬浮窗 + TimerService
+                  // 关键：直接从广播里启动 RingActivity（BroadcastReceiver + SYSTEM_ALERT_WINDOW 允许后台启动）
                   try {
                       ctx.startActivity(Intent(ctx, RingActivity::class.java).apply {
                           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
                       })
-                  } catch (e: Exception) {}
+                  } catch (e: Throwable) {
+                      try {
+                          ctx.startActivity(Intent(ctx, LaunchActivity::class.java).apply {
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                          })
+                      } catch (t: Throwable) {}
+                  }
 
+                  // 并行启动悬浮窗
                   try {
                       if (Settings.canDrawOverlays(ctx)) {
                           ContextCompat.startForegroundService(ctx, Intent(ctx, AlarmOverlayService::class.java))
                       }
-                  } catch (e: Exception) {}
+                  } catch (e: Throwable) {}
 
+                  // 并行启动 TimerService
                   try {
                       ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).setAction(TimerService.A_FORCE_TICK))
-                  } catch (e: Exception) {
+                  } catch (e: Throwable) {
                       try { ctx.startService(Intent(ctx, TimerService::class.java).setAction(TimerService.A_FORCE_TICK)) } catch (t: Throwable) {}
                   }
               }
@@ -603,6 +623,8 @@ jobs:
           cat > app/src/main/java/com/example/looptimer/AlarmOverlayService.kt <<'AO_EOF'
           package com.example.looptimer
 
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
           import android.app.Service
           import android.content.Context
           import android.content.Intent
@@ -618,19 +640,49 @@ jobs:
           import android.widget.Button
           import android.widget.LinearLayout
           import android.widget.TextView
+          import androidx.core.app.NotificationCompat
 
           class AlarmOverlayService : Service() {
+              companion object {
+                  private const val CH = "overlay_channel"
+                  private const val FG_ID = 5001
+              }
               private var wm: WindowManager? = null
               private var overlayView: View? = null
 
               override fun onBind(intent: Intent?): IBinder? = null
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  // 关键修复：必须 5 秒内调用 startForeground，否则崩溃
+                  try {
+                      val mgr = getSystemService(NotificationManager::class.java)
+                      if (mgr?.getNotificationChannel(CH) == null) {
+                          mgr?.createNotificationChannel(NotificationChannel(CH, "悬浮窗服务", NotificationManager.IMPORTANCE_LOW).apply {
+                              setSound(null, null)
+                          })
+                      }
+                      val notif = NotificationCompat.Builder(this, CH)
+                          .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                          .setContentTitle("循环提醒")
+                          .setContentText("正在显示提醒")
+                          .setPriority(NotificationCompat.PRIORITY_LOW)
+                          .setOngoing(true)
+                          .build()
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          startForeground(FG_ID, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                      } else {
+                          startForeground(FG_ID, notif)
+                      }
+                  } catch (e: Throwable) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
                       stopSelf()
                       return START_NOT_STICKY
                   }
-                  showOverlay()
+                  try { showOverlay() } catch (e: Throwable) { stopSelf() }
                   return START_NOT_STICKY
               }
 
@@ -665,7 +717,7 @@ jobs:
                       textSize = 22f
                       setBackgroundColor(Color.parseColor("#D32F2F"))
                       setOnClickListener {
-                          try { TimerService.stopRing(this@AlarmOverlayService) } catch (e: Exception) {}
+                          try { TimerService.stopRing(this@AlarmOverlayService) } catch (e: Throwable) {}
                           hideOverlay()
                       }
                   }
@@ -686,27 +738,25 @@ jobs:
                           or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                       PixelFormat.TRANSLUCENT
                   )
-                  try {
-                      wm?.addView(container, params)
-                      overlayView = container
-                  } catch (e: Exception) {
-                      stopSelf()
-                  }
+                  wm?.addView(container, params)
+                  overlayView = container
               }
 
               fun hideOverlay() {
                   try {
                       overlayView?.let { wm?.removeView(it) }
-                  } catch (e: Exception) {}
+                  } catch (e: Throwable) {}
                   overlayView = null
+                  try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (e: Throwable) {}
                   stopSelf()
               }
 
               override fun onDestroy() {
                   try {
                       overlayView?.let { wm?.removeView(it) }
-                  } catch (e: Exception) {}
+                  } catch (e: Throwable) {}
                   overlayView = null
+                  try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (e: Throwable) {}
                   super.onDestroy()
               }
           }
@@ -727,14 +777,18 @@ jobs:
               companion object {
                   const val ACTION_DAILY_START = "looptimer.action.DAILY_START"
                   fun scheduleNext(ctx: Context) {
-                      val timed = Store.loadStages(ctx).filter { it.startMin >= 0 }
-                      if (timed.isEmpty()) return
-                      setAlarmAt(ctx, timed.minOf { it.startMin }, ACTION_DAILY_START, 100)
+                      try {
+                          val timed = Store.loadStages(ctx).filter { it.startMin >= 0 }
+                          if (timed.isEmpty()) return
+                          setAlarmAt(ctx, timed.minOf { it.startMin }, ACTION_DAILY_START, 100)
+                      } catch (e: Throwable) {}
                   }
                   fun cancel(ctx: Context) {
-                      val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-                      am.cancel(PendingIntent.getBroadcast(ctx, 100, Intent(ctx, ScheduleReceiver::class.java).setAction(ACTION_DAILY_START),
-                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                      try {
+                          val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+                          am.cancel(PendingIntent.getBroadcast(ctx, 100, Intent(ctx, ScheduleReceiver::class.java).setAction(ACTION_DAILY_START),
+                              PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                      } catch (e: Throwable) {}
                   }
                   private fun setAlarmAt(ctx: Context, minuteOfDay: Int, action: String, reqCode: Int) {
                       val cal = Calendar.getInstance().apply {
@@ -750,20 +804,22 @@ jobs:
                               if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
                               else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
                           } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
-                      } catch (e: Exception) {}
+                      } catch (e: Throwable) {}
                   }
               }
               override fun onReceive(ctx: Context, intent: Intent) {
-                  when (intent.action) {
-                      ACTION_DAILY_START -> {
-                          if (Store.loadScheduleEnabled(ctx)) {
-                              val stages = Store.loadStages(ctx)
-                              if (stages.isNotEmpty()) TimerService.start(ctx, 2, stages, false)
+                  try {
+                      when (intent.action) {
+                          ACTION_DAILY_START -> {
+                              if (Store.loadScheduleEnabled(ctx)) {
+                                  val stages = Store.loadStages(ctx)
+                                  if (stages.isNotEmpty()) TimerService.start(ctx, 2, stages, false)
+                              }
+                              scheduleNext(ctx)
                           }
-                          scheduleNext(ctx)
+                          Intent.ACTION_BOOT_COMPLETED -> if (Store.loadScheduleEnabled(ctx)) scheduleNext(ctx)
                       }
-                      Intent.ACTION_BOOT_COMPLETED -> if (Store.loadScheduleEnabled(ctx)) scheduleNext(ctx)
-                  }
+                  } catch (e: Throwable) {}
               }
           }
           SR_EOF
@@ -848,8 +904,8 @@ jobs:
                   const val EXTRA_LOOP = "loop"
                   const val EXTRA_KIND = "kind"
                   const val EXTRA_DELTA = "delta_ms"
-                  private const val CH = "loop_timer_channel_v11"
-                  private const val RING_CH = "loop_timer_ring_v10"
+                  private const val CH = "loop_timer_channel_v12"
+                  private const val RING_CH = "loop_timer_ring_v11"
                   private const val BASE_NOTIF_ID = 1001
                   private const val RING_ID = 2003
                   private val _state = MutableStateFlow<Map<Int, SlotStatus>>(emptyMap())
@@ -859,33 +915,43 @@ jobs:
                   fun clearAppendResult() { _appendResult.value = null }
 
                   fun start(ctx: Context, kind: Int, stages: List<Stage>, loop: Boolean) {
-                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
-                          action = A_START; putExtra(EXTRA_KIND, kind)
-                          putExtra(EXTRA_STAGES, encode(stages)); putExtra(EXTRA_LOOP, loop)
-                      })
+                      try {
+                          ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
+                              action = A_START; putExtra(EXTRA_KIND, kind)
+                              putExtra(EXTRA_STAGES, encode(stages)); putExtra(EXTRA_LOOP, loop)
+                          })
+                      } catch (e: Throwable) {}
                   }
                   fun pause(ctx: Context, kind: Int) = send(ctx, A_PAUSE, kind)
                   fun resume(ctx: Context, kind: Int) = send(ctx, A_RESUME, kind)
                   fun skip(ctx: Context, kind: Int) = send(ctx, A_SKIP, kind)
                   fun stop(ctx: Context, kind: Int) = send(ctx, A_STOP, kind)
                   fun stopRing(ctx: Context) {
-                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).setAction(A_STOP_RING))
+                      try {
+                          ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).setAction(A_STOP_RING))
+                      } catch (e: Throwable) {}
                   }
                   fun adjust(ctx: Context, kind: Int, deltaMs: Long) {
-                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
-                          action = A_ADJUST; putExtra(EXTRA_KIND, kind); putExtra(EXTRA_DELTA, deltaMs)
-                      })
+                      try {
+                          ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
+                              action = A_ADJUST; putExtra(EXTRA_KIND, kind); putExtra(EXTRA_DELTA, deltaMs)
+                          })
+                      } catch (e: Throwable) {}
                   }
                   fun append(ctx: Context, kind: Int, newStages: List<Stage>) {
-                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
-                          action = A_APPEND_STAGES; putExtra(EXTRA_KIND, kind)
-                          putExtra(EXTRA_STAGES, encode(newStages))
-                      })
+                      try {
+                          ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
+                              action = A_APPEND_STAGES; putExtra(EXTRA_KIND, kind)
+                              putExtra(EXTRA_STAGES, encode(newStages))
+                          })
+                      } catch (e: Throwable) {}
                   }
                   private fun send(ctx: Context, a: String, kind: Int) {
-                      ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
-                          action = a; putExtra(EXTRA_KIND, kind)
-                      })
+                      try {
+                          ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
+                              action = a; putExtra(EXTRA_KIND, kind)
+                          })
+                      } catch (e: Throwable) {}
                   }
                   private fun encode(l: List<Stage>): String {
                       val a = JSONArray()
@@ -914,135 +980,145 @@ jobs:
               private var timerWakeLock: PowerManager.WakeLock? = null
 
               override fun onBind(intent: Intent?): IBinder? = null
-              override fun onCreate() { super.onCreate(); createChannels() }
+              override fun onCreate() { super.onCreate(); try { createChannels() } catch (e: Throwable) {} }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  startForegroundCompat()
+                  try { startForegroundCompat() } catch (e: Throwable) {}
                   if (intent == null || intent.action == A_FORCE_TICK) {
-                      if (slots.isEmpty()) restoreFromStore()
-                      if (intent?.action == A_FORCE_TICK) {
-                          slots.values.forEach { slot ->
-                              if (slot.running) {
-                                  if (slot.waiting) {
-                                      if (System.currentTimeMillis() >= slot.nextStartAtMs) {
-                                          slot.waiting = false; cancelSlotAlarm(slot.kind); startStage(slot.kind, slot.pendingIndex, 0L)
+                      try {
+                          if (slots.isEmpty()) restoreFromStore()
+                          if (intent?.action == A_FORCE_TICK) {
+                              slots.values.forEach { slot ->
+                                  if (slot.running) {
+                                      if (slot.waiting) {
+                                          if (System.currentTimeMillis() >= slot.nextStartAtMs) {
+                                              slot.waiting = false; cancelSlotAlarm(slot.kind); startStage(slot.kind, slot.pendingIndex, 0L)
+                                          }
+                                      } else if (!slot.paused) {
+                                          if (System.currentTimeMillis() >= slot.endTime) stageFinished(slot.kind)
                                       }
-                                  } else if (!slot.paused) {
-                                      if (System.currentTimeMillis() >= slot.endTime) stageFinished(slot.kind)
                                   }
                               }
                           }
-                      }
+                      } catch (e: Throwable) {}
                       return START_STICKY
                   }
                   val kind = intent.getIntExtra(EXTRA_KIND, 0)
-                  when (intent.action) {
-                      A_START -> {
-                          stopRingtone(checkFinished = false)
-                          val list = decode(intent.getStringExtra(EXTRA_STAGES))
-                          if (list.isEmpty()) return START_STICKY
-                          stopTicker(kind)
-                          val slot = Slot(kind, list, intent.getBooleanExtra(EXTRA_LOOP, false))
-                          slots[kind] = slot
-                          startNewSession(kind)
+                  try {
+                      when (intent.action) {
+                          A_START -> {
+                              stopRingtone(checkFinished = false)
+                              val list = decode(intent.getStringExtra(EXTRA_STAGES))
+                              if (list.isEmpty()) return START_STICKY
+                              stopTicker(kind)
+                              val slot = Slot(kind, list, intent.getBooleanExtra(EXTRA_LOOP, false))
+                              slots[kind] = slot
+                              startNewSession(kind)
+                          }
+                          A_PAUSE -> slots[kind]?.let { if (it.running) doPause(it) }
+                          A_RESUME -> slots[kind]?.let { if (it.running) doResume(it) }
+                          A_SKIP -> slots[kind]?.let { if (it.running) skip(it) }
+                          A_STOP -> slots[kind]?.let { stopSlot(it.kind) }
+                          A_STOP_RING -> stopRingtone()
+                          A_ADJUST -> {
+                              val delta = intent.getLongExtra(EXTRA_DELTA, 0L)
+                              slots[kind]?.let { if (it.running && delta != 0L) adjustTime(it, delta) }
+                          }
+                          A_APPEND_STAGES -> {
+                              val newList = decode(intent.getStringExtra(EXTRA_STAGES))
+                              if (newList.isNotEmpty()) appendStages(kind, newList)
+                          }
                       }
-                      A_PAUSE -> slots[kind]?.let { if (it.running) doPause(it) }
-                      A_RESUME -> slots[kind]?.let { if (it.running) doResume(it) }
-                      A_SKIP -> slots[kind]?.let { if (it.running) skip(it) }
-                      A_STOP -> slots[kind]?.let { stopSlot(it.kind) }
-                      A_STOP_RING -> stopRingtone()
-                      A_ADJUST -> {
-                          val delta = intent.getLongExtra(EXTRA_DELTA, 0L)
-                          slots[kind]?.let { if (it.running && delta != 0L) adjustTime(it, delta) }
-                      }
-                      A_APPEND_STAGES -> {
-                          val newList = decode(intent.getStringExtra(EXTRA_STAGES))
-                          if (newList.isNotEmpty()) appendStages(kind, newList)
-                      }
-                  }
+                  } catch (e: Throwable) {}
                   return START_STICKY
               }
 
               override fun onDestroy() {
-                  tickRunnables.values.forEach { handler.removeCallbacks(it) }
-                  tickRunnables.clear()
-                  try { mediaPlayer?.stop(); mediaPlayer?.release() } catch (e: Exception) {}
-                  mediaPlayer = null
-                  try { ringtone?.stop() } catch (e: Exception) {}
-                  try { timerWakeLock?.release() } catch (e: Exception) {}
-                  scope.cancel(); super.onDestroy()
+                  try {
+                      tickRunnables.values.forEach { handler.removeCallbacks(it) }
+                      tickRunnables.clear()
+                      try { mediaPlayer?.stop(); mediaPlayer?.release() } catch (e: Throwable) {}
+                      mediaPlayer = null
+                      try { ringtone?.stop() } catch (e: Throwable) {}
+                      try { timerWakeLock?.release() } catch (e: Throwable) {}
+                      scope.cancel()
+                  } catch (e: Throwable) {}
+                  super.onDestroy()
               }
 
               private fun keyOf(s: Stage): String =
                   if (s.startMin >= 0) "${s.startMin}|${s.minutes}" else "${s.name}|${s.minutes}"
 
               private fun appendStages(kind: Int, newList: List<Stage>) {
-                  val slot = slots[kind]
-                  val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
+                  try {
+                      val slot = slots[kind]
+                      val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
 
-                  val (past, notPast) = newList.partition { it.startMin >= 0 && it.startMin + it.minutes <= nowMin }
-                  val existingKeys = mutableSetOf<String>()
-                  (slot?.stages ?: Store.loadStages(this)).forEach {
-                      if (it.startMin >= 0) existingKeys.add(keyOf(it))
-                  }
-                  val dupInFuture = notPast.filter { it.startMin >= 0 }
-                      .groupBy { keyOf(it) }.filter { it.value.size > 1 }.keys
-                  val conflictWithExisting = notPast.filter { it.startMin >= 0 && keyOf(it) in existingKeys }.map { keyOf(it) }.toSet()
-                  val conflictAll = dupInFuture + conflictWithExisting
+                      val (past, notPast) = newList.partition { it.startMin >= 0 && it.startMin + it.minutes <= nowMin }
+                      val existingKeys = mutableSetOf<String>()
+                      (slot?.stages ?: Store.loadStages(this)).forEach {
+                          if (it.startMin >= 0) existingKeys.add(keyOf(it))
+                      }
+                      val dupInFuture = notPast.filter { it.startMin >= 0 }
+                          .groupBy { keyOf(it) }.filter { it.value.size > 1 }.keys
+                      val conflictWithExisting = notPast.filter { it.startMin >= 0 && keyOf(it) in existingKeys }.map { keyOf(it) }.toSet()
+                      val conflictAll = dupInFuture + conflictWithExisting
 
-                  if (conflictAll.isNotEmpty()) {
-                      val msgs = notPast.filter { keyOf(it) in conflictAll }.map { it.key() }.distinct()
-                      _appendResult.value = AppendResult(
-                          added = 0, skippedPast = past.size,
-                          conflicts = msgs,
-                          message = "以下阶段与现有阶段重复，请重新输入：\n" + msgs.joinToString("\n") { "  ${it}" }
-                      )
-                      return
-                  }
-                  if (notPast.isEmpty()) {
-                      _appendResult.value = AppendResult(
-                          added = 0, skippedPast = past.size, conflicts = emptyList(),
-                          message = if (past.isNotEmpty()) "所有阶段已过时（结束时间早于现在），未追加" else "没有可追加的阶段"
-                      )
-                      return
-                  }
+                      if (conflictAll.isNotEmpty()) {
+                          val msgs = notPast.filter { keyOf(it) in conflictAll }.map { it.key() }.distinct()
+                          _appendResult.value = AppendResult(
+                              added = 0, skippedPast = past.size,
+                              conflicts = msgs,
+                              message = "以下阶段与现有阶段重复，请重新输入：\n" + msgs.joinToString("\n") { "  ${it}" }
+                          )
+                          return
+                      }
+                      if (notPast.isEmpty()) {
+                          _appendResult.value = AppendResult(
+                              added = 0, skippedPast = past.size, conflicts = emptyList(),
+                              message = if (past.isNotEmpty()) "所有阶段已过时（结束时间早于现在），未追加" else "没有可追加的阶段"
+                          )
+                          return
+                      }
 
-                  if (slot == null || !slot.running) {
-                      val saved = Store.loadStages(this)
-                      val merged = mergeLists(saved, notPast)
+                      if (slot == null || !slot.running) {
+                          val saved = Store.loadStages(this)
+                          val merged = mergeLists(saved, notPast)
+                          Store.saveStages(this, merged)
+                          _appendResult.value = AppendResult(
+                              added = notPast.size, skippedPast = past.size, conflicts = emptyList(),
+                              message = "已追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时阶段" else ""
+                          )
+                          return
+                      }
+
+                      val currentStage = slot.stages.getOrNull(slot.index)
+                      val pendingStage = if (slot.waiting && slot.pendingIndex in slot.stages.indices) slot.stages[slot.pendingIndex] else null
+                      val merged = mergeLists(slot.stages, notPast)
+                      slot.stages = merged
                       Store.saveStages(this, merged)
+
+                      if (currentStage != null) {
+                          val ni = merged.indexOfFirst {
+                              it.name == currentStage.name && it.minutes == currentStage.minutes && it.startMin == currentStage.startMin
+                          }
+                          if (ni >= 0) slot.index = ni
+                      }
+                      if (pendingStage != null && slot.waiting) {
+                          val ni = merged.indexOfFirst {
+                              it.name == pendingStage.name && it.minutes == pendingStage.minutes && it.startMin == pendingStage.startMin
+                          }
+                          if (ni >= 0) slot.pendingIndex = ni
+                      }
+                      persistSlot(slot)
+                      notifySlot(slot)
                       _appendResult.value = AppendResult(
                           added = notPast.size, skippedPast = past.size, conflicts = emptyList(),
-                          message = "已追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时阶段" else ""
+                          message = "运行中追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时阶段" else ""
                       )
-                      return
+                  } catch (e: Throwable) {
+                      _appendResult.value = AppendResult(0, 0, listOf(), "追加失败：${e.message ?: "未知错误"}")
                   }
-
-                  val currentStage = slot.stages.getOrNull(slot.index)
-                  val pendingStage = if (slot.waiting && slot.pendingIndex in slot.stages.indices) slot.stages[slot.pendingIndex] else null
-                  val merged = mergeLists(slot.stages, notPast)
-                  slot.stages = merged
-                  // 关键：运行中也写 Store，UI 才能同步
-                  Store.saveStages(this, merged)
-
-                  if (currentStage != null) {
-                      val ni = merged.indexOfFirst {
-                          it.name == currentStage.name && it.minutes == currentStage.minutes && it.startMin == currentStage.startMin
-                      }
-                      if (ni >= 0) slot.index = ni
-                  }
-                  if (pendingStage != null && slot.waiting) {
-                      val ni = merged.indexOfFirst {
-                          it.name == pendingStage.name && it.minutes == pendingStage.minutes && it.startMin == pendingStage.startMin
-                      }
-                      if (ni >= 0) slot.pendingIndex = ni
-                  }
-                  persistSlot(slot)
-                  notifySlot(slot)
-                  _appendResult.value = AppendResult(
-                      added = notPast.size, skippedPast = past.size, conflicts = emptyList(),
-                      message = "运行中追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时阶段" else ""
-                  )
               }
 
               private fun mergeLists(old: List<Stage>, add: List<Stage>): List<Stage> {
@@ -1056,16 +1132,16 @@ jobs:
               }
 
               private fun acquireTimerWakeLock() {
-                  if (timerWakeLock?.isHeld == true) return
                   try {
+                      if (timerWakeLock?.isHeld == true) return
                       val pm = getSystemService(PowerManager::class.java)
                       timerWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LoopTimer::Tick")
                       timerWakeLock?.setReferenceCounted(false)
                       timerWakeLock?.acquire(24 * 3600_000L)
-                  } catch (e: Exception) {}
+                  } catch (e: Throwable) {}
               }
               private fun releaseTimerWakeLock() {
-                  try { timerWakeLock?.release() } catch (e: Exception) {}
+                  try { timerWakeLock?.release() } catch (e: Throwable) {}
                   timerWakeLock = null
               }
 
@@ -1085,7 +1161,7 @@ jobs:
                       o.put("loop", slot.loop)
                       o.put("stages", encodeStages(slot.stages))
                       Store.saveSlotState(this, slot.kind, o.toString())
-                  } catch (e: Exception) {}
+                  } catch (e: Throwable) {}
               }
               private fun encodeStages(l: List<Stage>): String {
                   val a = JSONArray()
@@ -1093,83 +1169,93 @@ jobs:
                   return a.toString()
               }
               private fun restoreFromStore() {
-                  for (k in 0..2) {
-                      val raw = Store.loadSlotState(this, k) ?: continue
-                      try {
-                          val o = JSONObject(raw)
-                          if (!o.optBoolean("running", false)) continue
-                          val stagesRaw = o.optString("stages", "")
-                          val stages = decode(stagesRaw)
-                          if (stages.isEmpty()) continue
-                          val slot = Slot(k, stages, o.optBoolean("loop", false))
-                          slot.index = o.optInt("index", 0)
-                          slot.endTime = o.optLong("endTime", 0L)
-                          slot.pausedRemaining = o.optLong("pausedRemaining", 0L)
-                          slot.paused = o.optBoolean("paused", false)
-                          slot.waiting = o.optBoolean("waiting", false)
-                          slot.pendingIndex = o.optInt("pendingIndex", -1)
-                          slot.nextStartAtMs = o.optLong("nextStartAtMs", 0L)
-                          slot.running = true
-                          slot.finished = false
-                          slots[k] = slot
-                          emitStateFor(slot)
-                          startTickerFor(slot)
-                      } catch (e: Exception) {}
-                  }
+                  try {
+                      for (k in 0..2) {
+                          val raw = Store.loadSlotState(this, k) ?: continue
+                          try {
+                              val o = JSONObject(raw)
+                              if (!o.optBoolean("running", false)) continue
+                              val stagesRaw = o.optString("stages", "")
+                              val stages = decode(stagesRaw)
+                              if (stages.isEmpty()) continue
+                              val slot = Slot(k, stages, o.optBoolean("loop", false))
+                              slot.index = o.optInt("index", 0)
+                              slot.endTime = o.optLong("endTime", 0L)
+                              slot.pausedRemaining = o.optLong("pausedRemaining", 0L)
+                              slot.paused = o.optBoolean("paused", false)
+                              slot.waiting = o.optBoolean("waiting", false)
+                              slot.pendingIndex = o.optInt("pendingIndex", -1)
+                              slot.nextStartAtMs = o.optLong("nextStartAtMs", 0L)
+                              slot.running = true
+                              slot.finished = false
+                              slots[k] = slot
+                              emitStateFor(slot)
+                              startTickerFor(slot)
+                          } catch (e: Throwable) {}
+                      }
+                  } catch (e: Throwable) {}
               }
 
               private fun adjustTime(slot: Slot, deltaMs: Long) {
-                  if (slot.waiting) {
-                      slot.nextStartAtMs += deltaMs
-                      if (slot.nextStartAtMs < System.currentTimeMillis() + 1000L) slot.nextStartAtMs = System.currentTimeMillis() + 1000L
-                      setSlotAlarm(slot.kind, slot.nextStartAtMs)
-                  } else if (slot.paused) {
-                      slot.pausedRemaining = (slot.pausedRemaining + deltaMs).coerceAtLeast(1000L)
-                  } else {
-                      slot.endTime = (slot.endTime + deltaMs).coerceAtLeast(System.currentTimeMillis() + 1000L)
-                      setSlotAlarm(slot.kind, slot.endTime)
-                  }
-                  emitStateFor(slot); notifySlot(slot); persistSlot(slot)
+                  try {
+                      if (slot.waiting) {
+                          slot.nextStartAtMs += deltaMs
+                          if (slot.nextStartAtMs < System.currentTimeMillis() + 1000L) slot.nextStartAtMs = System.currentTimeMillis() + 1000L
+                          setSlotAlarm(slot.kind, slot.nextStartAtMs)
+                      } else if (slot.paused) {
+                          slot.pausedRemaining = (slot.pausedRemaining + deltaMs).coerceAtLeast(1000L)
+                      } else {
+                          slot.endTime = (slot.endTime + deltaMs).coerceAtLeast(System.currentTimeMillis() + 1000L)
+                          setSlotAlarm(slot.kind, slot.endTime)
+                      }
+                      emitStateFor(slot); notifySlot(slot); persistSlot(slot)
+                  } catch (e: Throwable) {}
               }
 
               private fun startNewSession(kind: Int) {
-                  val slot = slots[kind] ?: return
-                  slot.running = true; slot.paused = false; slot.waiting = false; slot.finished = false
-                  acquireTimerWakeLock()
-                  if (slot.stages.any { it.startMin >= 0 }) {
-                      val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
-                      var idx = -1; var elapsedMs = 0L
-                      for (i in slot.stages.indices) {
-                          val s = slot.stages[i]
-                          if (s.startMin < 0) continue
-                          if (nowMin >= s.startMin && nowMin < s.startMin + s.minutes) { idx = i; elapsedMs = (nowMin - s.startMin) * 60_000L; break }
-                      }
-                      if (idx < 0) {
-                          val future = slot.stages.indices.filter { slot.stages[it].startMin >= 0 && slot.stages[it].startMin > nowMin }.minByOrNull { slot.stages[it].startMin }
-                          if (future != null) startWaiting(kind, future, slot.stages[future])
-                          else startStage(kind, 0, 0L)
-                      } else startStage(kind, idx, elapsedMs)
-                  } else startStage(kind, 0, 0L)
+                  try {
+                      val slot = slots[kind] ?: return
+                      slot.running = true; slot.paused = false; slot.waiting = false; slot.finished = false
+                      acquireTimerWakeLock()
+                      if (slot.stages.any { it.startMin >= 0 }) {
+                          val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
+                          var idx = -1; var elapsedMs = 0L
+                          for (i in slot.stages.indices) {
+                              val s = slot.stages[i]
+                              if (s.startMin < 0) continue
+                              if (nowMin >= s.startMin && nowMin < s.startMin + s.minutes) { idx = i; elapsedMs = (nowMin - s.startMin) * 60_000L; break }
+                          }
+                          if (idx < 0) {
+                              val future = slot.stages.indices.filter { slot.stages[it].startMin >= 0 && slot.stages[it].startMin > nowMin }.minByOrNull { slot.stages[it].startMin }
+                              if (future != null) startWaiting(kind, future, slot.stages[future])
+                              else startStage(kind, 0, 0L)
+                          } else startStage(kind, idx, elapsedMs)
+                      } else startStage(kind, 0, 0L)
+                  } catch (e: Throwable) {}
               }
               private fun startStage(kind: Int, i: Int, elapsedMs: Long = 0L) {
-                  val slot = slots[kind] ?: return
-                  slot.index = i
-                  val totalDur = (slot.stages.getOrNull(i)?.minutes ?: 1) * 60_000L
-                  val dur = (totalDur - elapsedMs).coerceAtLeast(1_000L)
-                  slot.endTime = System.currentTimeMillis() + dur
-                  slot.pausedRemaining = dur
-                  slot.paused = false; slot.waiting = false; slot.pendingIndex = -1
-                  emitStateFor(slot); notifySlot(slot); startTickerFor(slot); setSlotAlarm(kind, slot.endTime)
-                  persistSlot(slot)
+                  try {
+                      val slot = slots[kind] ?: return
+                      slot.index = i
+                      val totalDur = (slot.stages.getOrNull(i)?.minutes ?: 1) * 60_000L
+                      val dur = (totalDur - elapsedMs).coerceAtLeast(1_000L)
+                      slot.endTime = System.currentTimeMillis() + dur
+                      slot.pausedRemaining = dur
+                      slot.paused = false; slot.waiting = false; slot.pendingIndex = -1
+                      emitStateFor(slot); notifySlot(slot); startTickerFor(slot); setSlotAlarm(kind, slot.endTime)
+                      persistSlot(slot)
+                  } catch (e: Throwable) {}
               }
               private fun startWaiting(kind: Int, nextIdx: Int, nextStage: Stage) {
-                  val slot = slots[kind] ?: return
-                  slot.waiting = true; slot.paused = false; slot.pendingIndex = nextIdx
-                  val gap = computeGap(nextStage)
-                  slot.nextStartAtMs = System.currentTimeMillis() + gap
-                  emitStateFor(slot); notifySlot(slot); setSlotAlarm(kind, slot.nextStartAtMs)
-                  persistSlot(slot)
-                  startTickerFor(slot)
+                  try {
+                      val slot = slots[kind] ?: return
+                      slot.waiting = true; slot.paused = false; slot.pendingIndex = nextIdx
+                      val gap = computeGap(nextStage)
+                      slot.nextStartAtMs = System.currentTimeMillis() + gap
+                      emitStateFor(slot); notifySlot(slot); setSlotAlarm(kind, slot.nextStartAtMs)
+                      persistSlot(slot)
+                      startTickerFor(slot)
+                  } catch (e: Throwable) {}
               }
               private fun computeGap(next: Stage): Long {
                   if (next.startMin < 0) return 0L
@@ -1180,355 +1266,371 @@ jobs:
                   return Duration.between(now, target).toMillis().coerceAtLeast(0)
               }
               private fun doPause(slot: Slot) {
-                  if (slot.paused) return
-                  if (slot.waiting) {
-                      cancelSlotAlarm(slot.kind)
-                      slot.pausedRemaining = (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
-                      slot.paused = true; emitStateFor(slot); notifySlot(slot); persistSlot(slot); return
-                  }
-                  slot.pausedRemaining = (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
-                  slot.paused = true; cancelSlotAlarm(slot.kind); emitStateFor(slot); notifySlot(slot); persistSlot(slot)
+                  try {
+                      if (slot.paused) return
+                      if (slot.waiting) {
+                          cancelSlotAlarm(slot.kind)
+                          slot.pausedRemaining = (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
+                          slot.paused = true; emitStateFor(slot); notifySlot(slot); persistSlot(slot); return
+                      }
+                      slot.pausedRemaining = (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
+                      slot.paused = true; cancelSlotAlarm(slot.kind); emitStateFor(slot); notifySlot(slot); persistSlot(slot)
+                  } catch (e: Throwable) {}
               }
               private fun doResume(slot: Slot) {
-                  if (!slot.paused) return
-                  slot.paused = false
-                  if (slot.waiting) {
-                      slot.nextStartAtMs = System.currentTimeMillis() + slot.pausedRemaining
-                      emitStateFor(slot); notifySlot(slot); setSlotAlarm(slot.kind, slot.nextStartAtMs)
-                  } else {
-                      slot.endTime = System.currentTimeMillis() + slot.pausedRemaining
-                      emitStateFor(slot); notifySlot(slot); setSlotAlarm(slot.kind, slot.endTime)
-                  }
-                  persistSlot(slot)
+                  try {
+                      if (!slot.paused) return
+                      slot.paused = false
+                      if (slot.waiting) {
+                          slot.nextStartAtMs = System.currentTimeMillis() + slot.pausedRemaining
+                          emitStateFor(slot); notifySlot(slot); setSlotAlarm(slot.kind, slot.nextStartAtMs)
+                      } else {
+                          slot.endTime = System.currentTimeMillis() + slot.pausedRemaining
+                          emitStateFor(slot); notifySlot(slot); setSlotAlarm(slot.kind, slot.endTime)
+                      }
+                      persistSlot(slot)
+                  } catch (e: Throwable) {}
               }
               private fun skip(slot: Slot) {
-                  if (slot.waiting) { cancelSlotAlarm(slot.kind); slot.waiting = false; slot.paused = false; startStage(slot.kind, slot.pendingIndex, 0L); return }
-                  val n = slot.index + 1
-                  when { n < slot.stages.size -> startStage(slot.kind, n, 0L); slot.loop -> startStage(slot.kind, 0, 0L); else -> scheduleFinishSlot(slot.kind, slot, false) }
+                  try {
+                      if (slot.waiting) { cancelSlotAlarm(slot.kind); slot.waiting = false; slot.paused = false; startStage(slot.kind, slot.pendingIndex, 0L); return }
+                      val n = slot.index + 1
+                      when { n < slot.stages.size -> startStage(slot.kind, n, 0L); slot.loop -> startStage(slot.kind, 0, 0L); else -> scheduleFinishSlot(slot.kind, slot, false) }
+                  } catch (e: Throwable) {}
               }
 
               private fun stageFinished(kind: Int) {
-                  val slot = slots[kind] ?: return
-                  cancelSlotAlarm(kind)
-                  playAlarm(kind)
-                  advanceToNext(kind, slot, fromAlarm = true)
+                  try {
+                      val slot = slots[kind] ?: return
+                      cancelSlotAlarm(kind)
+                      playAlarm(kind)
+                      advanceToNext(kind, slot, fromAlarm = true)
+                  } catch (e: Throwable) {}
               }
 
               private fun advanceToNext(kind: Int, slot: Slot, fromAlarm: Boolean) {
-                  var loops = 0
-                  var currentIdx = slot.index
-                  while (loops < 200) {
-                      loops++
-                      val nextIdx = currentIdx + 1
-                      val isLast = nextIdx >= slot.stages.size
-                      val targetIdx: Int = when {
-                          !isLast -> nextIdx
-                          slot.loop -> 0
-                          else -> -1
-                      }
-                      if (targetIdx < 0) {
-                          scheduleFinishSlot(kind, slot, fromAlarm)
+                  try {
+                      var loops = 0
+                      var currentIdx = slot.index
+                      while (loops < 200) {
+                          loops++
+                          val nextIdx = currentIdx + 1
+                          val isLast = nextIdx >= slot.stages.size
+                          val targetIdx: Int = when {
+                              !isLast -> nextIdx
+                              slot.loop -> 0
+                              else -> -1
+                          }
+                          if (targetIdx < 0) {
+                              scheduleFinishSlot(kind, slot, fromAlarm)
+                              return
+                          }
+                          val next = slot.stages[targetIdx]
+                          if (next.startMin < 0) {
+                              startStage(kind, targetIdx, 0L)
+                              return
+                          }
+                          val now = LocalDateTime.now()
+                          val nowMin = now.hour * 60 + now.minute
+                          if (nowMin < next.startMin) {
+                              val target = now.toLocalDate().atTime(next.startMin / 60, next.startMin % 60)
+                              val gap = Duration.between(now, target).toMillis().coerceAtLeast(0)
+                              if (gap > 30_000) startWaiting(kind, targetIdx, next) else startStage(kind, targetIdx, 0L)
+                              return
+                          }
+                          val elapsedMs = (nowMin - next.startMin).coerceAtLeast(0) * 60_000L
+                          val totalMs = next.minutes * 60_000L
+                          if (elapsedMs >= totalMs) {
+                              currentIdx = targetIdx
+                              continue
+                          }
+                          startStage(kind, targetIdx, elapsedMs)
                           return
                       }
-                      val next = slot.stages[targetIdx]
-                      if (next.startMin < 0) {
-                          startStage(kind, targetIdx, 0L)
-                          return
-                      }
-                      val now = LocalDateTime.now()
-                      val nowMin = now.hour * 60 + now.minute
-                      if (nowMin < next.startMin) {
-                          val target = now.toLocalDate().atTime(next.startMin / 60, next.startMin % 60)
-                          val gap = Duration.between(now, target).toMillis().coerceAtLeast(0)
-                          if (gap > 30_000) startWaiting(kind, targetIdx, next) else startStage(kind, targetIdx, 0L)
-                          return
-                      }
-                      val elapsedMs = (nowMin - next.startMin).coerceAtLeast(0) * 60_000L
-                      val totalMs = next.minutes * 60_000L
-                      if (elapsedMs >= totalMs) {
-                          currentIdx = targetIdx
-                          continue
-                      }
-                      startStage(kind, targetIdx, elapsedMs)
-                      return
-                  }
-                  scheduleFinishSlot(kind, slot, fromAlarm)
+                      scheduleFinishSlot(kind, slot, fromAlarm)
+                  } catch (e: Throwable) {}
               }
 
               private fun scheduleFinishSlot(kind: Int, slot: Slot, fromAlarm: Boolean) {
-                  cancelSlotAlarm(kind)
-                  slot.running = false
-                  slot.paused = false
-                  slot.waiting = false
-                  slot.finished = true
-                  stopTicker(kind)
-                  Store.clearSlotState(this, kind)
-                  _state.value = _state.value + (kind to (_state.value[kind]?.copy(running = false, finished = true, ringing = _state.value[kind]?.ringing ?: false) ?: SlotStatus(kind = kind, finished = true)))
-                  NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
-                  val delayMs = if (fromAlarm) 3_000L else 0L
-                  if (delayMs > 0) {
-                      handler.postDelayed({
-                          if (slots[kind] === slot) finishSlot(kind)
-                      }, delayMs)
-                  } else {
-                      finishSlot(kind)
-                  }
+                  try {
+                      cancelSlotAlarm(kind)
+                      slot.running = false
+                      slot.paused = false
+                      slot.waiting = false
+                      slot.finished = true
+                      stopTicker(kind)
+                      Store.clearSlotState(this, kind)
+                      _state.value = _state.value + (kind to (_state.value[kind]?.copy(running = false, finished = true, ringing = _state.value[kind]?.ringing ?: false) ?: SlotStatus(kind = kind, finished = true)))
+                      NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
+                      val delayMs = if (fromAlarm) 3_000L else 0L
+                      if (delayMs > 0) {
+                          handler.postDelayed({
+                              try { if (slots[kind] === slot) finishSlot(kind) } catch (e: Throwable) {}
+                          }, delayMs)
+                      } else {
+                          finishSlot(kind)
+                      }
+                  } catch (e: Throwable) {}
               }
               private fun finishSlot(kind: Int) {
-                  val slot = slots[kind] ?: return
-                  cancelSlotAlarm(kind)
-                  slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = true
-                  stopTicker(kind)
-                  _state.value = _state.value + (kind to SlotStatus(kind = kind, finished = true, ringing = _state.value[kind]?.ringing ?: false))
-                  NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
-                  Store.clearSlotState(this, kind)
-                  if (slots.values.none { it.running }) {
-                      if (_state.value.values.none { it.ringing }) {
+                  try {
+                      val slot = slots[kind] ?: return
+                      cancelSlotAlarm(kind)
+                      slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = true
+                      stopTicker(kind)
+                      _state.value = _state.value + (kind to SlotStatus(kind = kind, finished = true, ringing = _state.value[kind]?.ringing ?: false))
+                      NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
+                      Store.clearSlotState(this, kind)
+                      if (slots.values.none { it.running }) {
+                          if (_state.value.values.none { it.ringing }) {
+                              releaseTimerWakeLock()
+                              stopForeground(STOP_FOREGROUND_REMOVE)
+                              stopSelf()
+                          }
+                      }
+                  } catch (e: Throwable) {}
+              }
+              private fun stopSlot(kind: Int) {
+                  try {
+                      val slot = slots[kind] ?: return
+                      cancelSlotAlarm(kind)
+                      slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = false
+                      stopTicker(kind)
+                      slots.remove(kind)
+                      _state.value = _state.value - kind
+                      NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
+                      Store.clearSlotState(this, kind)
+                      if (slots.values.none { it.running }) {
+                          stopRingtone(checkFinished = false)
+                          releaseTimerWakeLock()
+                          stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                      }
+                  } catch (e: Throwable) {}
+              }
+
+              private fun setSlotAlarm(kind: Int, triggerAt: Long) {
+                  try {
+                      val am = getSystemService(AlarmManager::class.java) ?: return
+                      val op = PendingIntent.getBroadcast(this, 300 + kind,
+                          Intent(this, StageAlarmReceiver::class.java),
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      val showPi = PendingIntent.getActivity(this, 400 + kind,
+                          Intent(this, RingActivity::class.java).apply {
+                              flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                          },
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      try {
+                          am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showPi), op)
+                      } catch (e: Throwable) {
+                          try {
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                  if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
+                                  else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
+                              } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
+                          } catch (t: Throwable) {}
+                      }
+                  } catch (e: Throwable) {}
+              }
+              private fun cancelSlotAlarm(kind: Int) {
+                  try {
+                      val am = getSystemService(AlarmManager::class.java) ?: return
+                      val pi = PendingIntent.getBroadcast(this, 300 + kind, Intent(this, StageAlarmReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      am.cancel(pi)
+                  } catch (e: Throwable) {}
+              }
+              private fun stopRingtone(checkFinished: Boolean = true) {
+                  try {
+                      try { mediaPlayer?.stop() } catch (e: Throwable) {}
+                      try { mediaPlayer?.release() } catch (e: Throwable) {}
+                      mediaPlayer = null
+                      try { ringtone?.stop() } catch (e: Throwable) {}
+                      ringtone = null; ringStopJob?.cancel(); ringStopJob = null
+                      try { wakeLock?.release() } catch (e: Throwable) {}
+                      wakeLock = null
+                      try { stopService(Intent(this, AlarmOverlayService::class.java)) } catch (e: Throwable) {}
+                      _state.value = _state.value.mapValues { it.value.copy(ringing = false) }
+                      NotificationManagerCompat.from(this).cancel(RING_ID)
+                      if (checkFinished && slots.values.none { it.running }) {
                           releaseTimerWakeLock()
                           stopForeground(STOP_FOREGROUND_REMOVE)
                           stopSelf()
                       }
-                  }
-              }
-              private fun stopSlot(kind: Int) {
-                  val slot = slots[kind] ?: return
-                  cancelSlotAlarm(kind)
-                  slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = false
-                  stopTicker(kind)
-                  slots.remove(kind)
-                  _state.value = _state.value - kind
-                  NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + kind)
-                  Store.clearSlotState(this, kind)
-                  if (slots.values.none { it.running }) {
-                      stopRingtone(checkFinished = false)
-                      releaseTimerWakeLock()
-                      stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
-                  }
-              }
-
-              // 关键：showPi 直接指 RingActivity
-              private fun setSlotAlarm(kind: Int, triggerAt: Long) {
-                  val am = getSystemService(AlarmManager::class.java) ?: return
-                  val op = PendingIntent.getBroadcast(this, 300 + kind,
-                      Intent(this, StageAlarmReceiver::class.java),
-                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                  val showPi = PendingIntent.getActivity(this, 400 + kind,
-                      Intent(this, RingActivity::class.java).apply {
-                          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                      },
-                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                  try {
-                      am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showPi), op)
-                  } catch (e: Exception) {
-                      try {
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                              if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
-                              else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
-                          } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
-                      } catch (t: Throwable) {}
-                  }
-              }
-              private fun cancelSlotAlarm(kind: Int) {
-                  val am = getSystemService(AlarmManager::class.java) ?: return
-                  val pi = PendingIntent.getBroadcast(this, 300 + kind, Intent(this, StageAlarmReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                  try { am.cancel(pi) } catch (e: Exception) {}
-              }
-              private fun stopRingtone(checkFinished: Boolean = true) {
-                  try { mediaPlayer?.stop() } catch (e: Exception) {}
-                  try { mediaPlayer?.release() } catch (e: Exception) {}
-                  mediaPlayer = null
-                  try { ringtone?.stop() } catch (e: Exception) {}
-                  ringtone = null; ringStopJob?.cancel(); ringStopJob = null
-                  try { wakeLock?.release() } catch (e: Exception) {}
-                  wakeLock = null
-                  try { stopService(Intent(this, AlarmOverlayService::class.java)) } catch (e: Exception) {}
-                  _state.value = _state.value.mapValues { it.value.copy(ringing = false) }
-                  NotificationManagerCompat.from(this).cancel(RING_ID)
-                  if (checkFinished && slots.values.none { it.running }) {
-                      releaseTimerWakeLock()
-                      stopForeground(STOP_FOREGROUND_REMOVE)
-                      stopSelf()
-                  }
+                  } catch (e: Throwable) {}
               }
 
               private fun startTickerFor(slot: Slot) {
-                  stopTicker(slot.kind)
-                  val r = object : Runnable {
-                      override fun run() {
-                          if (!slot.running) return
-                          when {
-                              slot.waiting -> {
-                                  val rem = (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
-                                  if (rem <= 0) { slot.waiting = false; cancelSlotAlarm(slot.kind); startStage(slot.kind, slot.pendingIndex, 0L) }
-                                  else { emitStateFor(slot); notifySlot(slot) }
-                              }
-                              slot.paused -> emitStateFor(slot)
-                              else -> {
-                                  val rem = (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
-                                  if (rem <= 0) stageFinished(slot.kind) else { emitStateFor(slot); notifySlot(slot) }
-                              }
+                  try {
+                      stopTicker(slot.kind)
+                      val r = object : Runnable {
+                          override fun run() {
+                              try {
+                                  if (!slot.running) return
+                                  when {
+                                      slot.waiting -> {
+                                          val rem = (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
+                                          if (rem <= 0) { slot.waiting = false; cancelSlotAlarm(slot.kind); startStage(slot.kind, slot.pendingIndex, 0L) }
+                                          else { emitStateFor(slot); notifySlot(slot) }
+                                      }
+                                      slot.paused -> emitStateFor(slot)
+                                      else -> {
+                                          val rem = (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
+                                          if (rem <= 0) stageFinished(slot.kind) else { emitStateFor(slot); notifySlot(slot) }
+                                      }
+                                  }
+                                  if (slot.running) handler.postDelayed(this, 1000)
+                              } catch (e: Throwable) {}
                           }
-                          if (slot.running) handler.postDelayed(this, 1000)
                       }
-                  }
-                  tickRunnables[slot.kind] = r
-                  handler.post(r)
+                      tickRunnables[slot.kind] = r
+                      handler.post(r)
+                  } catch (e: Throwable) {}
               }
               private fun stopTicker(kind: Int) {
-                  tickRunnables[kind]?.let { handler.removeCallbacks(it) }
-                  tickRunnables.remove(kind)
+                  try {
+                      tickRunnables[kind]?.let { handler.removeCallbacks(it) }
+                      tickRunnables.remove(kind)
+                  } catch (e: Throwable) {}
               }
 
               private fun emitStateFor(slot: Slot) {
-                  val current = slot.stages.getOrNull(slot.index)
-                  val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex) else null
-                  val remaining = when {
-                      slot.waiting -> (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
-                      slot.paused -> slot.pausedRemaining
-                      else -> (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
-                  }
-                  val newStatus = SlotStatus(
-                      kind = slot.kind, running = slot.running,
-                      paused = slot.paused || slot.waiting, waiting = slot.waiting,
-                      ringing = _state.value[slot.kind]?.ringing ?: false,
-                      stageName = current?.name ?: "", nextStageName = next?.name ?: "",
-                      stageIndex = slot.index, stageCount = slot.stages.size, remainingMs = remaining,
-                      stageDurationMs = (next ?: current)?.let { it.minutes * 60_000L } ?: 0L, loop = slot.loop
-                  )
-                  _state.value = _state.value + (slot.kind to newStatus)
+                  try {
+                      val current = slot.stages.getOrNull(slot.index)
+                      val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex) else null
+                      val remaining = when {
+                          slot.waiting -> (slot.nextStartAtMs - System.currentTimeMillis()).coerceAtLeast(0)
+                          slot.paused -> slot.pausedRemaining
+                          else -> (slot.endTime - System.currentTimeMillis()).coerceAtLeast(0)
+                      }
+                      val newStatus = SlotStatus(
+                          kind = slot.kind, running = slot.running,
+                          paused = slot.paused || slot.waiting, waiting = slot.waiting,
+                          ringing = _state.value[slot.kind]?.ringing ?: false,
+                          stageName = current?.name ?: "", nextStageName = next?.name ?: "",
+                          stageIndex = slot.index, stageCount = slot.stages.size, remainingMs = remaining,
+                          stageDurationMs = (next ?: current)?.let { it.minutes * 60_000L } ?: 0L, loop = slot.loop
+                      )
+                      _state.value = _state.value + (slot.kind to newStatus)
+                  } catch (e: Throwable) {}
               }
               private fun tasksForStage(key: String): List<Task> {
                   if (key.isBlank()) return emptyList()
-                  return Store.loadTasks(this).filter { it.stageKey == key && !it.done }
+                  return try { Store.loadTasks(this).filter { it.stageKey == key && !it.done } } catch (e: Throwable) { emptyList() }
               }
 
-              // 关键：四路并行
               private fun playAlarm(kind: Int) {
-                  val soundOn = Store.loadSoundFor(this, kind)
-                  val vibrateOn = Store.loadVibrateFor(this, kind)
-                  val notifOn = Store.loadNotificationFor(this, kind)
-                  val ringType = Store.loadRingtoneTypeFor(this, kind)
-                  val ringDur = Store.loadRingDurationFor(this, kind)
-
-                  _state.value = _state.value + (kind to (_state.value[kind]?.copy(ringing = true) ?: SlotStatus(kind = kind, ringing = true)))
-                  try { wakeLock?.release() } catch (e: Exception) {}
                   try {
-                      val pm = getSystemService(PowerManager::class.java)
-                      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LoopTimer::Alarm")
-                      wakeLock?.acquire(180_000L)
-                  } catch (e: Exception) {}
+                      val soundOn = Store.loadSoundFor(this, kind)
+                      val vibrateOn = Store.loadVibrateFor(this, kind)
+                      val notifOn = Store.loadNotificationFor(this, kind)
+                      val ringType = Store.loadRingtoneTypeFor(this, kind)
+                      val ringDur = Store.loadRingDurationFor(this, kind)
 
-                  if (soundOn) {
+                      _state.value = _state.value + (kind to (_state.value[kind]?.copy(ringing = true) ?: SlotStatus(kind = kind, ringing = true)))
+                      try { wakeLock?.release() } catch (e: Throwable) {}
                       try {
-                          mediaPlayer?.release()
-                          val type = if (ringType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
-                          var uri = RingtoneManager.getDefaultUri(type)
-                          if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                          if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                          if (uri != null) {
-                              val attrs = AudioAttributes.Builder()
-                                  .setUsage(if (ringType == 1) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
-                                  .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
-                              mediaPlayer = MediaPlayer().apply {
-                                  setAudioAttributes(attrs)
-                                  setDataSource(applicationContext, uri)
-                                  isLooping = true
-                                  prepare()
-                                  start()
-                              }
-                          }
-                      } catch (e: Exception) {
+                          val pm = getSystemService(PowerManager::class.java)
+                          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LoopTimer::Alarm")
+                          wakeLock?.acquire(180_000L)
+                      } catch (e: Throwable) {}
+
+                      if (soundOn) {
                           try {
-                              ringtone?.stop()
+                              mediaPlayer?.release()
                               val type = if (ringType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
-                              val uri = RingtoneManager.getDefaultUri(type) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                              ringtone = RingtoneManager.getRingtone(applicationContext, uri)?.apply {
-                                  audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
-                                  play()
+                              var uri = RingtoneManager.getDefaultUri(type)
+                              if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                              if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                              if (uri != null) {
+                                  val attrs = AudioAttributes.Builder()
+                                      .setUsage(if (ringType == 1) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
+                                      .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+                                  mediaPlayer = MediaPlayer().apply {
+                                      setAudioAttributes(attrs)
+                                      setDataSource(applicationContext, uri)
+                                      isLooping = true
+                                      prepare()
+                                      start()
+                                  }
                               }
-                          } catch (t: Throwable) {}
+                          } catch (e: Throwable) {}
                       }
-                  }
 
-                  if (vibrateOn) {
+                      if (vibrateOn) {
+                          try {
+                              val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                  getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                              } else {
+                                  @Suppress("DEPRECATION")
+                                  getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                              }
+                          } catch (e: Throwable) {}
+                      }
+
+                      if (notifOn) {
+                          try { showRingNotification(kind) } catch (e: Throwable) {}
+                      }
+
+                      // 悬浮窗
                       try {
-                          val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                              getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
-                          } else {
-                              @Suppress("DEPRECATION")
-                              getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
+                              ContextCompat.startForegroundService(this, Intent(this, AlarmOverlayService::class.java))
                           }
-                      } catch (e: Exception) {}
-                  }
+                      } catch (e: Throwable) {}
 
-                  // 1) fullScreenIntent 通知
-                  if (notifOn) showRingNotification(kind)
-
-                  // 2) 悬浮窗
-                  try {
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
-                          ContextCompat.startForegroundService(this, Intent(this, AlarmOverlayService::class.java))
-                      }
-                  } catch (e: Exception) {}
-
-                  // 3) 直接 startActivity(RingActivity)
-                  try {
-                      startActivity(Intent(this, RingActivity::class.java).apply {
-                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-                      })
-                  } catch (e: Exception) {
-                      // 4) 兜底 LaunchActivity
+                      // 直接 startActivity(RingActivity) 从 Service 出发
                       try {
-                          startActivity(Intent(this, LaunchActivity::class.java).apply {
+                          startActivity(Intent(this, RingActivity::class.java).apply {
                               addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
                           })
-                      } catch (t: Throwable) {}
-                  }
+                      } catch (e: Throwable) {}
 
-                  ringStopJob?.cancel()
-                  if (ringDur > 0) {
-                      ringStopJob = scope.launch {
-                          delay(ringDur * 1000L)
-                          stopRingtone()
+                      ringStopJob?.cancel()
+                      if (ringDur > 0) {
+                          ringStopJob = scope.launch {
+                              delay(ringDur * 1000L)
+                              stopRingtone()
+                          }
                       }
-                  }
+                  } catch (e: Throwable) {}
               }
               private fun showRingNotification(kind: Int) {
-                  val slot = slots[kind] ?: return
-                  val current = slot.stages.getOrNull(slot.index)
-                  val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex)
-                             else slot.stages.getOrNull(slot.index + 1) ?: if (slot.loop) slot.stages.firstOrNull() else null
-                  val stopPi = PendingIntent.getService(this, 202 + kind, Intent(this, TimerService::class.java).setAction(A_STOP_RING), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                  val ringIntent = Intent(this, RingActivity::class.java).apply {
-                      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                  }
-                  val ringPi = PendingIntent.getActivity(this, 400 + kind, ringIntent,
-                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                  val stageTasks = tasksForStage(current?.key() ?: "")
-                  val taskText = if (stageTasks.isNotEmpty()) "\n本阶段待办：" + stageTasks.joinToString("；") { it.title } else ""
-                  val n = NotificationCompat.Builder(this, RING_CH)
-                      .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                      .setContentTitle("⏰ ${current?.name ?: "阶段"} 结束")
-                      .setContentText("下一阶段：${next?.name ?: "结束"}$taskText")
-                      .setStyle(NotificationCompat.BigTextStyle().bigText("下一阶段：${next?.name ?: "结束"}$taskText"))
-                      .setContentIntent(ringPi)
-                      .setFullScreenIntent(ringPi, true)
-                      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setCategory(NotificationCompat.CATEGORY_ALARM)
-                      .setAutoCancel(false).addAction(android.R.drawable.ic_media_pause, "关闭铃声", stopPi)
-                      .setPriority(NotificationCompat.PRIORITY_MAX).setSilent(true).setOngoing(true).build()
-                  NotificationManagerCompat.from(this).notify(RING_ID, n)
+                  try {
+                      val slot = slots[kind] ?: return
+                      val current = slot.stages.getOrNull(slot.index)
+                      val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex)
+                                 else slot.stages.getOrNull(slot.index + 1) ?: if (slot.loop) slot.stages.firstOrNull() else null
+                      val stopPi = PendingIntent.getService(this, 202 + kind, Intent(this, TimerService::class.java).setAction(A_STOP_RING), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      val ringIntent = Intent(this, RingActivity::class.java).apply {
+                          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                      }
+                      val ringPi = PendingIntent.getActivity(this, 400 + kind, ringIntent,
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      val stageTasks = tasksForStage(current?.key() ?: "")
+                      val taskText = if (stageTasks.isNotEmpty()) "\n本阶段待办：" + stageTasks.joinToString("；") { it.title } else ""
+                      val n = NotificationCompat.Builder(this, RING_CH)
+                          .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                          .setContentTitle("⏰ ${current?.name ?: "阶段"} 结束")
+                          .setContentText("下一阶段：${next?.name ?: "结束"}$taskText")
+                          .setStyle(NotificationCompat.BigTextStyle().bigText("下一阶段：${next?.name ?: "结束"}$taskText"))
+                          .setContentIntent(ringPi)
+                          .setFullScreenIntent(ringPi, true)
+                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setCategory(NotificationCompat.CATEGORY_ALARM)
+                          .setAutoCancel(false).addAction(android.R.drawable.ic_media_pause, "关闭铃声", stopPi)
+                          .setPriority(NotificationCompat.PRIORITY_MAX).setSilent(true).setOngoing(true).build()
+                      NotificationManagerCompat.from(this).notify(RING_ID, n)
+                  } catch (e: Throwable) {}
               }
               private fun createChannels() {
                   val mgr = getSystemService(NotificationManager::class.java)
-                  if (mgr.getNotificationChannel(CH) == null) {
-                      mgr.createNotificationChannel(NotificationChannel(CH, "计时进度", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                  if (mgr?.getNotificationChannel(CH) == null) {
+                      mgr?.createNotificationChannel(NotificationChannel(CH, "计时进度", NotificationManager.IMPORTANCE_DEFAULT).apply {
                           setSound(null, null); enableVibration(false)
                           lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                       })
                   }
-                  if (mgr.getNotificationChannel(RING_CH) == null) {
-                      mgr.createNotificationChannel(NotificationChannel(RING_CH, "响铃提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                  if (mgr?.getNotificationChannel(RING_CH) == null) {
+                      mgr?.createNotificationChannel(NotificationChannel(RING_CH, "响铃提醒", NotificationManager.IMPORTANCE_HIGH).apply {
                           setSound(null, null); enableVibration(false)
                           lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                       })
@@ -1541,46 +1643,48 @@ jobs:
               }
 
               private fun notifySlot(slot: Slot) {
-                  if (!Store.loadNotificationFor(this, slot.kind)) {
-                      NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + slot.kind)
-                      return
-                  }
-                  if (!slot.running) {
-                      NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + slot.kind)
-                      return
-                  }
-                  val st = _state.value[slot.kind] ?: return
-                  val r = st.remainingMs
-                  val title = when {
-                      st.waiting -> "[${kindName(slot.kind)}] 等待 · ${st.nextStageName}"
-                      st.paused -> "[${kindName(slot.kind)}] 已暂停 · ${st.stageName}"
-                      else -> "[${kindName(slot.kind)}] ${st.stageName}"
-                  }
-                  val text = when {
-                      st.waiting -> "下一阶段：${st.nextStageName} · ${formatMs(r)}"
-                      st.paused -> "剩余 ${formatMs(r)}"
-                      else -> "第 ${st.stageIndex + 1}/${st.stageCount} 段 · ${formatMs(r)}"
-                  }
-                  val b = NotificationCompat.Builder(this, CH)
-                      .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                      .setContentTitle(title)
-                      .setContentText(text)
-                      .setContentIntent(contentPi())
-                      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                      .setOngoing(true)
-                      .setOnlyAlertOnce(true)
-                      .setSilent(true)
-                      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                      .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
-                  if (!st.paused && !st.waiting) {
-                      b.setUsesChronometer(true)
-                       .setChronometerCountDown(true)
-                       .setWhen(System.currentTimeMillis() + r)
-                       .setShowWhen(true)
-                  } else {
-                      b.setShowWhen(false).setSubText(formatMs(r))
-                  }
-                  try { NotificationManagerCompat.from(this).notify(BASE_NOTIF_ID + slot.kind, b.build()) } catch (e: Exception) {}
+                  try {
+                      if (!Store.loadNotificationFor(this, slot.kind)) {
+                          NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + slot.kind)
+                          return
+                      }
+                      if (!slot.running) {
+                          NotificationManagerCompat.from(this).cancel(BASE_NOTIF_ID + slot.kind)
+                          return
+                      }
+                      val st = _state.value[slot.kind] ?: return
+                      val r = st.remainingMs
+                      val title = when {
+                          st.waiting -> "[${kindName(slot.kind)}] 等待 · ${st.nextStageName}"
+                          st.paused -> "[${kindName(slot.kind)}] 已暂停 · ${st.stageName}"
+                          else -> "[${kindName(slot.kind)}] ${st.stageName}"
+                      }
+                      val text = when {
+                          st.waiting -> "下一阶段：${st.nextStageName} · ${formatMs(r)}"
+                          st.paused -> "剩余 ${formatMs(r)}"
+                          else -> "第 ${st.stageIndex + 1}/${st.stageCount} 段 · ${formatMs(r)}"
+                      }
+                      val b = NotificationCompat.Builder(this, CH)
+                          .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                          .setContentTitle(title)
+                          .setContentText(text)
+                          .setContentIntent(contentPi())
+                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                          .setOngoing(true)
+                          .setOnlyAlertOnce(true)
+                          .setSilent(true)
+                          .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                          .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
+                      if (!st.paused && !st.waiting) {
+                          b.setUsesChronometer(true)
+                           .setChronometerCountDown(true)
+                           .setWhen(System.currentTimeMillis() + r)
+                           .setShowWhen(true)
+                      } else {
+                          b.setShowWhen(false).setSubText(formatMs(r))
+                      }
+                      NotificationManagerCompat.from(this).notify(BASE_NOTIF_ID + slot.kind, b.build())
+                  } catch (e: Throwable) {}
               }
               private fun buildSummaryNotification(): Notification {
                   val activeKinds = slots.values.filter { it.running }.map { kindName(it.kind) }
@@ -1614,21 +1718,21 @@ jobs:
           class LaunchActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                      setShowWhenLocked(true)
-                      setTurnScreenOn(true)
-                  } else {
-                      @Suppress("DEPRECATION")
-                      window.addFlags(
-                          WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                                  or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                      )
-                  }
                   try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                          setShowWhenLocked(true)
+                          setTurnScreenOn(true)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          window.addFlags(
+                              WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                                      or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                          )
+                      }
                       startActivity(Intent(this, RingActivity::class.java).apply {
                           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                       })
-                  } catch (e: Exception) {}
+                  } catch (e: Throwable) {}
                   finish()
                   overridePendingTransition(0, 0)
               }
@@ -1656,18 +1760,20 @@ jobs:
           class RingActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                      setShowWhenLocked(true)
-                      setTurnScreenOn(true)
-                  } else {
-                      @Suppress("DEPRECATION")
-                      window.addFlags(
-                          WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                                  or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                                  or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                      )
-                  }
-                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                          setShowWhenLocked(true)
+                          setTurnScreenOn(true)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          window.addFlags(
+                              WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                                      or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                                      or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                          )
+                      }
+                      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  } catch (e: Throwable) {}
                   setContent {
                       val ctx = this
                       Surface(Modifier.fillMaxSize(), color = Color(0xFF222222)) {
@@ -1678,7 +1784,7 @@ jobs:
                               Spacer(Modifier.height(20.dp))
                               Button(
                                   onClick = {
-                                      TimerService.stopRing(ctx)
+                                      try { TimerService.stopRing(ctx) } catch (e: Throwable) {}
                                       finish()
                                   },
                                   colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
@@ -1918,7 +2024,7 @@ jobs:
                       try {
                           val nm = ctx.getSystemService(NotificationManager::class.java)
                           needsFsi = nm?.canUseFullScreenIntent()?.not() ?: false
-                      } catch (e: Exception) { needsFsi = false }
+                      } catch (e: Throwable) { needsFsi = false }
                   }
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                       needsOverlay = !Settings.canDrawOverlays(ctx)
@@ -1940,14 +2046,7 @@ jobs:
                                           data = Uri.parse("package:${ctx.packageName}")
                                           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                       })
-                                  } catch (e: Exception) {
-                                      try {
-                                          ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                              data = Uri.parse("package:${ctx.packageName}")
-                                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                          })
-                                      } catch (t: Throwable) {}
-                                  }
+                                  } catch (e: Throwable) {}
                               }) { Text("去开启") }
                           }
                       }
@@ -1965,7 +2064,7 @@ jobs:
                                           data = Uri.parse("package:${ctx.packageName}")
                                           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                       })
-                                  } catch (e: Exception) {}
+                                  } catch (e: Throwable) {}
                               }) { Text("去开启") }
                           }
                       }
@@ -2034,7 +2133,6 @@ jobs:
               var scheduleEnabled by remember { mutableStateOf(Store.loadScheduleEnabled(ctx)) }
               var editingIndex by remember { mutableStateOf(-1) }
               val loopStages = remember { Store.loadLoopStages(ctx) }
-              // 关键：只用 running 作为重组触发，避免 200ms 重组全页
               val running by remember { derivedStateOf { slots[2]?.running == true } }
 
               LaunchedEffect(appendResult) {
@@ -2061,9 +2159,8 @@ jobs:
                           formStages = emptyList()
                           Store.saveStages(ctx, formStages)
                       }) }
-                  // 关键：只读列表，不塞 TextField，50 个也不卡
                   itemsIndexed(formStages, key = { i, _ -> i }) { i, st ->
-                      FormStageReadOnly(st, onClick = if (running) null else { { editingIndex = i } })
+                      FormStageOneLine(st, onClick = if (running) null else { { editingIndex = i } })
                   }
                   item { FormPanelFooter(formStages, loopStages, scheduleEnabled, running,
                       onScheduleChange = {
@@ -2118,20 +2215,46 @@ jobs:
               }
           }
 
+          // 关键：表单每阶段一行，总分钟数 3 格宽
           @Composable
-          fun FormStageReadOnly(st: Stage, onClick: (() -> Unit)?) {
+          fun FormStageOneLine(st: Stage, onClick: (() -> Unit)?) {
               val modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
               Card(Modifier.fillMaxWidth().padding(vertical = 1.dp).then(modifier)) {
-                  Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                      Column(Modifier.weight(1f)) {
-                          Text(st.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                          Text(
-                              if (st.startMin >= 0) "${formatHm(st.startMin)} → ${formatHm(st.startMin + st.minutes)}  ${st.minutes}分"
-                              else "无时间  ${st.minutes}分",
-                              fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                          )
+                  Row(
+                      Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      // 名称
+                      Text(
+                          st.name,
+                          modifier = Modifier.width(72.dp),
+                          fontSize = 14.sp,
+                          fontWeight = FontWeight.Medium,
+                          maxLines = 1,
+                          overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                      )
+                      // 时间段
+                      Text(
+                          if (st.startMin >= 0) "${formatHm(st.startMin)} → ${formatHm(st.startMin + st.minutes)}"
+                          else "无时间",
+                          modifier = Modifier.weight(1f),
+                          fontSize = 14.sp,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          maxLines = 1
+                      )
+                      // 总分钟数固定 3 格宽（约 42dp）
+                      Text(
+                          "${st.minutes}分",
+                          modifier = Modifier.width(42.dp),
+                          fontSize = 14.sp,
+                          textAlign = TextAlign.End,
+                          fontWeight = FontWeight.Medium,
+                          color = MaterialTheme.colorScheme.primary
+                      )
+                      if (onClick != null) {
+                          Text("✎", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary,
+                              modifier = Modifier.padding(start = 6.dp))
                       }
-                      if (onClick != null) Text("✎", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
                   }
               }
           }
@@ -2667,7 +2790,7 @@ jobs:
                       if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timeMs, pi)
                       else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timeMs, pi)
                   } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timeMs, pi)
-              } catch (e: Exception) {}
+              } catch (e: Throwable) {}
           }
 
           @Composable
