@@ -29,7 +29,9 @@ jobs:
           GF_EOF
 
           cat > settings.gradle.kts <<'SG_EOF'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories { google(); mavenCentral() }
@@ -57,8 +59,8 @@ jobs:
                   applicationId = "com.example.looptimer"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 23
-                  versionName = "9.1"
+                  versionCode = 24
+                  versionName = "9.2"
               }
               buildTypes { release { isMinifyEnabled = false } }
               compileOptions {
@@ -106,15 +108,11 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <!-- 关键修复：launchMode 从 singleInstance 改成 singleTask，避免第二次启动被忽略 -->
                   <activity android:name=".RingActivity" android:exported="false"
                       android:showWhenLocked="true" android:turnScreenOn="true"
-                      android:excludeFromRecents="true" android:launchMode="singleInstance"
+                      android:excludeFromRecents="true" android:launchMode="singleTask"
                       android:taskAffinity=".ring" android:screenOrientation="portrait" />
-                  <activity android:name=".LaunchActivity" android:exported="false"
-                      android:showWhenLocked="true" android:turnScreenOn="true"
-                      android:noHistory="true" android:excludeFromRecents="true"
-                      android:launchMode="singleInstance" android:taskAffinity=".ring"
-                      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
                   <service android:name=".AlarmOverlayService" android:exported="false" android:foregroundServiceType="specialUse">
                       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Alarm overlay display" />
                   </service>
@@ -147,24 +145,35 @@ jobs:
           import org.json.JSONArray
           import org.json.JSONObject
 
+          // 阶段：一个循环里的一段
+          // - name: 显示的名称（如"工作""休息"）
+          // - minutes: 持续分钟数
+          // - startMin: 从当天 00:00 开始的分钟偏移（比如 8:00 = 480）。-1 表示无具体时间
           data class Stage(val name: String, val minutes: Int, val startMin: Int = -1) {
+              // 这个阶段的键，用于去重和显示（如 "08:00-08:30"）
               fun key(): String = if (startMin >= 0) "${formatHm(startMin)}-${formatHm(startMin + minutes)}" else ""
           }
 
+          // 待办/日程：同一个对象
           data class Task(
               val id: Long, val title: String, val done: Boolean = false,
-              val remindAt: Long = 0L, val stageKey: String = "", val note: String = "",
-              val remindSound: Boolean = true,
-              val remindVibrate: Boolean = true,
-              val remindNotification: Boolean = true,
-              val remindRingtoneType: Int = 0,
-              val remindRingDuration: Int = 30
+              val remindAt: Long = 0L,          // 提醒时间戳（毫秒）
+              val stageKey: String = "",         // 关联的阶段（如 "08:00-08:30"）
+              val note: String = "",             // 备注
+              val remindSound: Boolean = true,   // 是否响铃
+              val remindVibrate: Boolean = true, // 是否震动
+              val remindNotification: Boolean = true, // 是否弹通知
+              val remindRingtoneType: Int = 0,   // 0=闹钟 1=通知音
+              val remindRingDuration: Int = 30   // 响铃秒数
           )
 
+          // 本地存储：用 SharedPreferences + JSON 保存所有数据
+          // 选这个方案是因为不需要引入 Room 依赖，构建快
           object Store {
               private const val PREF = "loop_timer"
               private fun sp(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
+              // ---- 表单阶段（带具体时间的） ----
               fun loadStages(c: Context): List<Stage> {
                   val raw = sp(c).getString("stages", null) ?: return emptyList()
                   return try {
@@ -183,6 +192,7 @@ jobs:
                   } catch (e: Exception) {}
               }
 
+              // ---- 循环模式的阶段（只有分钟数，无具体时刻） ----
               fun loadLoopStages(c: Context): List<Stage> {
                   val raw = sp(c).getString("loop_stages", null) ?: return defaultLoopStages()
                   return try {
@@ -203,6 +213,7 @@ jobs:
               }
               private fun defaultLoopStages() = listOf(Stage("工作", 30), Stage("休息", 5))
 
+              // ---- 上次生成表单时用的模板（"上次表单"选项的数据源） ----
               fun loadLastTemplate(c: Context): List<Stage> {
                   val raw = sp(c).getString("last_template", null) ?: return emptyList()
                   return try {
@@ -221,36 +232,36 @@ jobs:
                   } catch (e: Exception) {}
               }
 
+              // ---- 各模式自己的设置 ----
               fun loadLoop(c: Context) = sp(c).getBoolean("loop", true)
               fun saveLoop(c: Context, v: Boolean) = sp(c).edit().putBoolean("loop", v).apply()
               fun loadFree(c: Context) = sp(c).getInt("free", 25)
               fun saveFree(c: Context, v: Int) = sp(c).edit().putInt("free", v).apply()
 
-              fun loadSound(c: Context) = sp(c).getBoolean("sound", true)
-              fun saveSound(c: Context, v: Boolean) = sp(c).edit().putBoolean("sound", v).apply()
-              fun loadVibrate(c: Context) = sp(c).getBoolean("vibrate", true)
-              fun saveVibrate(c: Context, v: Boolean) = sp(c).edit().putBoolean("vibrate", v).apply()
-              fun loadNotification(c: Context) = sp(c).getBoolean("notification", true)
-              fun saveNotification(c: Context, v: Boolean) = sp(c).edit().putBoolean("notification", v).apply()
-              fun loadRingtoneType(c: Context) = sp(c).getInt("ringtone_type", 0)
-              fun saveRingtoneType(c: Context, v: Int) = sp(c).edit().putInt("ringtone_type", v).apply()
-              fun loadRingDuration(c: Context) = sp(c).getInt("ring_duration", 30)
-              fun saveRingDuration(c: Context, v: Int) = sp(c).edit().putInt("ring_duration", v).apply()
-
-              fun loadSoundFor(c: Context, kind: Int) = sp(c).getBoolean("sound_$kind", loadSound(c))
+              // 提醒方式：每个模式独立（key 带 kind 后缀）
+              fun loadSoundFor(c: Context, kind: Int) = sp(c).getBoolean("sound_$kind", sp(c).getBoolean("sound", true))
               fun saveSoundFor(c: Context, kind: Int, v: Boolean) = sp(c).edit().putBoolean("sound_$kind", v).apply()
-              fun loadVibrateFor(c: Context, kind: Int) = sp(c).getBoolean("vibrate_$kind", loadVibrate(c))
+              fun loadVibrateFor(c: Context, kind: Int) = sp(c).getBoolean("vibrate_$kind", sp(c).getBoolean("vibrate", true))
               fun saveVibrateFor(c: Context, kind: Int, v: Boolean) = sp(c).edit().putBoolean("vibrate_$kind", v).apply()
-              fun loadNotificationFor(c: Context, kind: Int) = sp(c).getBoolean("notification_$kind", loadNotification(c))
+              fun loadNotificationFor(c: Context, kind: Int) = sp(c).getBoolean("notification_$kind", sp(c).getBoolean("notification", true))
               fun saveNotificationFor(c: Context, kind: Int, v: Boolean) = sp(c).edit().putBoolean("notification_$kind", v).apply()
-              fun loadRingtoneTypeFor(c: Context, kind: Int) = sp(c).getInt("ringtone_type_$kind", loadRingtoneType(c))
+              fun loadRingtoneTypeFor(c: Context, kind: Int) = sp(c).getInt("ringtone_type_$kind", sp(c).getInt("ringtone_type", 0))
               fun saveRingtoneTypeFor(c: Context, kind: Int, v: Int) = sp(c).edit().putInt("ringtone_type_$kind", v).apply()
-              fun loadRingDurationFor(c: Context, kind: Int) = sp(c).getInt("ring_duration_$kind", loadRingDuration(c))
+              fun loadRingDurationFor(c: Context, kind: Int) = sp(c).getInt("ring_duration_$kind", sp(c).getInt("ring_duration", 30))
               fun saveRingDurationFor(c: Context, kind: Int, v: Int) = sp(c).edit().putInt("ring_duration_$kind", v).apply()
 
+              // 待办提醒的全局默认值
+              fun loadSound(c: Context) = sp(c).getBoolean("sound", true)
+              fun loadVibrate(c: Context) = sp(c).getBoolean("vibrate", true)
+              fun loadNotification(c: Context) = sp(c).getBoolean("notification", true)
+              fun loadRingtoneType(c: Context) = sp(c).getInt("ringtone_type", 0)
+              fun loadRingDuration(c: Context) = sp(c).getInt("ring_duration", 30)
+
+              // 每天自动执行开关
               fun loadScheduleEnabled(c: Context) = sp(c).getBoolean("schedule_enabled", false)
               fun saveScheduleEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean("schedule_enabled", v).apply()
 
+              // ---- 待办/日程 ----
               fun loadTasks(c: Context): List<Task> {
                   val raw = sp(c).getString("tasks", null) ?: return emptyList()
                   return try {
@@ -282,16 +293,20 @@ jobs:
                   } catch (e: Exception) {}
               }
 
+              // ---- 计时器的持久化快照（App 被系统杀掉后恢复用） ----
               fun saveSlotState(c: Context, kind: Int, json: String) = sp(c).edit().putString("slot_$kind", json).apply()
               fun loadSlotState(c: Context, kind: Int): String? = sp(c).getString("slot_$kind", null)
               fun clearSlotState(c: Context, kind: Int) = sp(c).edit().remove("slot_$kind").apply()
           }
 
+          // 毫秒 → "MM:SS"
           fun formatMs(ms: Long): String {
               val sec = (ms.coerceAtLeast(0) + 999) / 1000
               return "%02d:%02d".format(sec / 60, sec % 60)
           }
+          // 分钟数 → "HH:MM"
           fun formatHm(min: Int): String = "%02d:%02d".format(min / 60, min % 60)
+          // "HH:MM" → 分钟数（解析失败返回 null）
           fun parseHm(s: String): Int? {
               val parts = s.trim().split(":")
               if (parts.size != 2) return null
@@ -308,8 +323,10 @@ jobs:
           import java.time.LocalDate
           import java.time.temporal.ChronoUnit
 
+          // 农历日期数据
           data class LunarDate(val year: Int, val month: Int, val day: Int, val isLeap: Boolean)
 
+          // 农历转换 + 节日
           object Lunar {
               private val lunarInfo = longArrayOf(
                   0x04bd8,0x04ae0,0x0a570,0x054d5,0x0d260,0x0d950,0x16554,0x056a0,0x09ad0,0x055d2,
@@ -383,6 +400,7 @@ jobs:
                   return if (leap) "闰$base" else base
               }
 
+              // 公历节日（单字简称用于月格子）
               private val specialMap: Map<Int, String> = mapOf(
                   101 to "元", 110 to "警", 214 to "情", 305 to "雷", 308 to "妇", 312 to "树",
                   315 to "消", 401 to "愚", 422 to "球", 501 to "劳", 504 to "青", 512 to "护",
@@ -392,6 +410,7 @@ jobs:
                   1016 to "粮", 1024 to "程", 1108 to "记", 1109 to "消", 1111 to "11",
                   1201 to "艾", 1203 to "残", 1204 to "宪", 1213 to "祭", 1224 to "平", 1225 to "圣"
               )
+              // 公历节日（全称用于日详情）
               private val specialFullMap: Map<Int, String> = mapOf(
                   101 to "元旦", 110 to "警察节", 214 to "情人节", 305 to "学雷锋日",
                   308 to "妇女节", 312 to "植树节", 315 to "消费者日", 401 to "愚人节",
@@ -488,11 +507,15 @@ jobs:
           import androidx.core.app.NotificationManagerCompat
           import androidx.core.content.ContextCompat
 
+          // 待办提醒的广播接收器
+          // 到达待办的提醒时间时，系统会触发这个 Receiver
           class ReminderReceiver : BroadcastReceiver() {
               override fun onReceive(ctx: Context, intent: Intent) {
                   try {
                       val id = intent.getIntExtra("id", 1)
                       val title = intent.getStringExtra("title") ?: "提醒"
+
+                      // 从存储里找到对应的任务（可能已被删除，那就不用提醒了）
                       val task = Store.loadTasks(ctx).find { it.id == id.toLong() }
                       val soundEnabled = task?.remindSound ?: Store.loadSound(ctx)
                       val vibrateEnabled = task?.remindVibrate ?: Store.loadVibrate(ctx)
@@ -500,6 +523,7 @@ jobs:
                       val ringtoneType = task?.remindRingtoneType ?: Store.loadRingtoneType(ctx)
                       val ringDuration = task?.remindRingDuration ?: Store.loadRingDuration(ctx)
 
+                      // 创建通知渠道（如果还没创建过）
                       val channel = "reminder_channel_v2"
                       val mgr = ctx.getSystemService(NotificationManager::class.java)
                       if (mgr?.getNotificationChannel(channel) == null) {
@@ -508,9 +532,13 @@ jobs:
                               lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                           })
                       }
+
+                      // 点击通知时打开 App
                       val pi = PendingIntent.getActivity(ctx, id,
                           Intent(ctx, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
                           PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+                      // 弹通知
                       if (notificationEnabled) {
                           val n = NotificationCompat.Builder(ctx, channel)
                               .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
@@ -524,6 +552,7 @@ jobs:
                           }
                       }
 
+                      // 响铃
                       if (soundEnabled) {
                           try {
                               val type = if (ringtoneType == 1) RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_ALARM
@@ -540,16 +569,18 @@ jobs:
                                       prepare()
                                       start()
                                   }
+                                  // goAsync 让广播存活更久，确保铃声播完
                                   val pendingResult = goAsync()
                                   val dur = if (ringDuration <= 0) 30 else ringDuration.coerceAtMost(30)
                                   Handler(Looper.getMainLooper()).postDelayed({
-                                      try { mp.stop(); mp.release() } catch (e: Exception) {}
+                                      try { mp.stop(); mp.release() } catch (e: Throwable) {}
                                       pendingResult.finish()
                                   }, dur * 1000L)
                               }
                           } catch (e: Throwable) {}
                       }
 
+                      // 震动
                       if (vibrateEnabled) {
                           try {
                               val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
@@ -576,8 +607,12 @@ jobs:
           import android.provider.Settings
           import androidx.core.content.ContextCompat
 
+          // 阶段结束的广播接收器
+          // 当某个阶段到达结束时间，AlarmManager 会触发这个 Receiver
+          // 这个 Receiver 负责"叫醒"手机 + 拉起界面 + 启动服务
           class StageAlarmReceiver : BroadcastReceiver() {
               override fun onReceive(ctx: Context, intent: Intent) {
+                  // 第一步：点亮屏幕（这是锁屏弹窗的前提）
                   try {
                       val pm = ctx.getSystemService(PowerManager::class.java)
                       @Suppress("DEPRECATION")
@@ -590,27 +625,23 @@ jobs:
                       wl?.acquire(10_000L)
                   } catch (e: Throwable) {}
 
-                  // 关键：直接从广播里启动 RingActivity（BroadcastReceiver + SYSTEM_ALERT_WINDOW 允许后台启动）
+                  // 第二步：直接启动 RingActivity（关键修复）
+                  // 说明：BroadcastReceiver 在 Android 10+ 拥有"后台启动 Activity"的豁免权
+                  // 前提是 App 已申请 SYSTEM_ALERT_WINDOW（悬浮窗）权限
                   try {
                       ctx.startActivity(Intent(ctx, RingActivity::class.java).apply {
                           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
                       })
-                  } catch (e: Throwable) {
-                      try {
-                          ctx.startActivity(Intent(ctx, LaunchActivity::class.java).apply {
-                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-                          })
-                      } catch (t: Throwable) {}
-                  }
+                  } catch (e: Throwable) {}
 
-                  // 并行启动悬浮窗
+                  // 第三步：并行启动悬浮窗（视觉兜底）
                   try {
-                      if (Settings.canDrawOverlays(ctx)) {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(ctx)) {
                           ContextCompat.startForegroundService(ctx, Intent(ctx, AlarmOverlayService::class.java))
                       }
                   } catch (e: Throwable) {}
 
-                  // 并行启动 TimerService
+                  // 第四步：启动 TimerService 处理阶段推进（播铃声、更新状态）
                   try {
                       ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).setAction(TimerService.A_FORCE_TICK))
                   } catch (e: Throwable) {
@@ -642,6 +673,8 @@ jobs:
           import android.widget.TextView
           import androidx.core.app.NotificationCompat
 
+          // 悬浮窗服务：在锁屏上覆盖一层"关闭铃声"界面
+          // 这是 Android 13+ 唯一 100% 能在锁屏弹出的方案
           class AlarmOverlayService : Service() {
               companion object {
                   private const val CH = "overlay_channel"
@@ -653,7 +686,7 @@ jobs:
               override fun onBind(intent: Intent?): IBinder? = null
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  // 关键修复：必须 5 秒内调用 startForeground，否则崩溃
+                  // 关键修复 1：必须 5 秒内调用 startForeground，否则 Android 8+ 会直接崩溃
                   try {
                       val mgr = getSystemService(NotificationManager::class.java)
                       if (mgr?.getNotificationChannel(CH) == null) {
@@ -678,6 +711,7 @@ jobs:
                       return START_NOT_STICKY
                   }
 
+                  // 没悬浮窗权限，直接退出
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
                       stopSelf()
                       return START_NOT_STICKY
@@ -694,6 +728,7 @@ jobs:
                   if (overlayView != null) return
                   wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
+                  // 用代码构建一个全屏的、带"关闭铃声"按钮的 Layout
                   val container = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER
@@ -723,11 +758,14 @@ jobs:
                   }
                   container.addView(btn, LinearLayout.LayoutParams(dp(240), dp(72)))
 
+                  // 悬浮窗类型：APPLICATION_OVERLAY 是普通悬浮窗（层级低于锁屏）
+                  // 这是 Android 8.0+ 唯一允许第三方用的悬浮窗类型
                   val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                   else
                       @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
 
+                  // 关键 Flag：SHOW_WHEN_LOCKED + TURN_SCREEN_ON 才能覆盖锁屏
                   val params = WindowManager.LayoutParams(
                       WindowManager.LayoutParams.MATCH_PARENT,
                       WindowManager.LayoutParams.MATCH_PARENT,
@@ -770,54 +808,88 @@ jobs:
           import android.content.BroadcastReceiver
           import android.content.Context
           import android.content.Intent
-          import android.os.Build
           import java.util.Calendar
 
+          // "每天自动执行"的广播接收器
+          // 每天在表单最早开始时间自动启动表单循环
           class ScheduleReceiver : BroadcastReceiver() {
               companion object {
                   const val ACTION_DAILY_START = "looptimer.action.DAILY_START"
+
+                  // 设置下一次"每天自动执行"的 Alarm
+                  // 关键修复：改用 setAlarmClock 而不是 setExactAndAllowWhileIdle
+                  // 原因：setAlarmClock 不需要 SCHEDULE_EXACT_ALARM 权限，且能穿透 Doze 模式
                   fun scheduleNext(ctx: Context) {
                       try {
+                          // 取表单中所有带时间的阶段，找最早的 startMin
                           val timed = Store.loadStages(ctx).filter { it.startMin >= 0 }
                           if (timed.isEmpty()) return
-                          setAlarmAt(ctx, timed.minOf { it.startMin }, ACTION_DAILY_START, 100)
+                          val firstStartMin = timed.minOf { it.startMin }
+                          setAlarmAt(ctx, firstStartMin)
                       } catch (e: Throwable) {}
                   }
+
                   fun cancel(ctx: Context) {
                       try {
                           val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-                          am.cancel(PendingIntent.getBroadcast(ctx, 100, Intent(ctx, ScheduleReceiver::class.java).setAction(ACTION_DAILY_START),
-                              PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                          val pi = PendingIntent.getBroadcast(ctx, 100,
+                              Intent(ctx, ScheduleReceiver::class.java).setAction(ACTION_DAILY_START),
+                              PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                          am.cancel(pi)
                       } catch (e: Throwable) {}
                   }
-                  private fun setAlarmAt(ctx: Context, minuteOfDay: Int, action: String, reqCode: Int) {
+
+                  private fun setAlarmAt(ctx: Context, minuteOfDay: Int) {
+                      // 计算今天的触发时间（如果已过，就设到明天）
                       val cal = Calendar.getInstance().apply {
-                          set(Calendar.HOUR_OF_DAY, minuteOfDay / 60); set(Calendar.MINUTE, minuteOfDay % 60)
-                          set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-                          if (timeInMillis <= System.currentTimeMillis() + 5_000) add(Calendar.DAY_OF_YEAR, 1)
+                          set(Calendar.HOUR_OF_DAY, minuteOfDay / 60)
+                          set(Calendar.MINUTE, minuteOfDay % 60)
+                          set(Calendar.SECOND, 0)
+                          set(Calendar.MILLISECOND, 0)
+                          if (timeInMillis <= System.currentTimeMillis() + 5_000) {
+                              add(Calendar.DAY_OF_YEAR, 1)
+                          }
                       }
                       val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-                      val pi = PendingIntent.getBroadcast(ctx, reqCode, Intent(ctx, ScheduleReceiver::class.java).setAction(action),
+
+                      // 要触发的广播
+                      val op = PendingIntent.getBroadcast(ctx, 100,
+                          Intent(ctx, ScheduleReceiver::class.java).setAction(ACTION_DAILY_START),
                           PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+                      // showIntent：用户点状态栏闹钟图标时打开 App
+                      val showPi = PendingIntent.getActivity(ctx, 1100,
+                          Intent(ctx, MainActivity::class.java).apply {
+                              flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                          },
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
                       try {
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                              if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
-                              else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
-                          } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                          // setAlarmClock 是系统闹钟专用 API，不需要任何权限
+                          am.setAlarmClock(AlarmManager.AlarmClockInfo(cal.timeInMillis, showPi), op)
                       } catch (e: Throwable) {}
                   }
               }
+
               override fun onReceive(ctx: Context, intent: Intent) {
                   try {
                       when (intent.action) {
                           ACTION_DAILY_START -> {
+                              // 到点了：如果开关是开的，启动表单循环
                               if (Store.loadScheduleEnabled(ctx)) {
                                   val stages = Store.loadStages(ctx)
-                                  if (stages.isNotEmpty()) TimerService.start(ctx, 2, stages, false)
+                                  if (stages.isNotEmpty()) {
+                                      // kind=2 表示表单循环
+                                      TimerService.start(ctx, 2, stages, false)
+                                  }
                               }
+                              // 不管有没有启动，都要设置下一天的 alarm
                               scheduleNext(ctx)
                           }
-                          Intent.ACTION_BOOT_COMPLETED -> if (Store.loadScheduleEnabled(ctx)) scheduleNext(ctx)
+                          Intent.ACTION_BOOT_COMPLETED -> {
+                              // 手机重启后恢复 alarm
+                              if (Store.loadScheduleEnabled(ctx)) scheduleNext(ctx)
+                          }
                       }
                   } catch (e: Throwable) {}
               }
@@ -861,14 +933,24 @@ jobs:
           import java.time.LocalDateTime
           import java.time.LocalTime
 
+          // 一个计时器的当前状态（暴露给 UI 显示）
           data class SlotStatus(
               val kind: Int = 0,
-              val running: Boolean = false, val paused: Boolean = false, val waiting: Boolean = false,
-              val ringing: Boolean = false, val stageName: String = "", val nextStageName: String = "",
-              val stageIndex: Int = 0, val stageCount: Int = 0, val remainingMs: Long = 0L,
-              val stageDurationMs: Long = 0L, val loop: Boolean = false, val finished: Boolean = false
+              val running: Boolean = false,
+              val paused: Boolean = false,
+              val waiting: Boolean = false,      // 正在等待下一个阶段的开始时间
+              val ringing: Boolean = false,      // 正在响铃
+              val stageName: String = "",         // 当前阶段名
+              val nextStageName: String = "",     // 下一阶段名（waiting 时显示）
+              val stageIndex: Int = 0,            // 第几段（0-based）
+              val stageCount: Int = 0,            // 总段数
+              val remainingMs: Long = 0L,         // 剩余毫秒
+              val stageDurationMs: Long = 0L,     // 当前阶段总时长
+              val loop: Boolean = false,          // 是否循环
+              val finished: Boolean = false       // 是否已结束
           )
 
+          // 追加阶段的结果（用于 UI 弹窗）
           data class AppendResult(
               val added: Int,
               val skippedPast: Int,
@@ -877,18 +959,21 @@ jobs:
               val ts: Long = System.currentTimeMillis()
           )
 
+          // 内部使用：一个计时器实例的全部状态
           class Slot(val kind: Int, var stages: List<Stage>, val loop: Boolean) {
-              var index = 0
-              var endTime = 0L
-              var pausedRemaining = 0L
-              var paused = false
-              var waiting = false
-              var pendingIndex = -1
-              var nextStartAtMs = 0L
-              var running = false
-              var finished = false
+              var index = 0                    // 当前第几个阶段
+              var endTime = 0L                 // 当前阶段结束时间戳
+              var pausedRemaining = 0L         // 暂停时剩余毫秒
+              var paused = false               // 是否暂停
+              var waiting = false              // 是否在等待下一阶段开始
+              var pendingIndex = -1            // 等待的目标阶段索引
+              var nextStartAtMs = 0L           // 下一阶段开始时间戳
+              var running = false              // 是否在运行
+              var finished = false             // 是否已结束
           }
 
+          // 计时器服务：所有计时逻辑都在这里
+          // kind 0=循环模式，1=自由模式，2=表单循环
           class TimerService : Service() {
               companion object {
                   const val A_START = "looptimer.action.START"
@@ -904,12 +989,18 @@ jobs:
                   const val EXTRA_LOOP = "loop"
                   const val EXTRA_KIND = "kind"
                   const val EXTRA_DELTA = "delta_ms"
-                  private const val CH = "loop_timer_channel_v12"
-                  private const val RING_CH = "loop_timer_ring_v11"
+
+                  private const val CH = "loop_timer_channel_v13"
+                  private const val RING_CH = "loop_timer_ring_v12"
                   private const val BASE_NOTIF_ID = 1001
                   private const val RING_ID = 2003
+
+                  // 关键修复：通知 ID 每次递增，避免第二次 notify 时 fullScreenIntent 不触发
+                  @Volatile private var ringNotifIdCounter = 0
+
                   private val _state = MutableStateFlow<Map<Int, SlotStatus>>(emptyMap())
                   val state = _state.asStateFlow()
+
                   private val _appendResult = MutableStateFlow<AppendResult?>(null)
                   val appendResult = _appendResult.asStateFlow()
                   fun clearAppendResult() { _appendResult.value = null }
@@ -969,6 +1060,7 @@ jobs:
                       } catch (e: Exception) { emptyList() }
                   }
               }
+
               private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
               private val handler = Handler(Looper.getMainLooper())
               private val tickRunnables = mutableMapOf<Int, Runnable>()
@@ -978,6 +1070,7 @@ jobs:
               private var ringStopJob: Job? = null
               private var wakeLock: PowerManager.WakeLock? = null
               private var timerWakeLock: PowerManager.WakeLock? = null
+              private var currentRingNotifId = 0
 
               override fun onBind(intent: Intent?): IBinder? = null
               override fun onCreate() { super.onCreate(); try { createChannels() } catch (e: Throwable) {} }
@@ -988,6 +1081,7 @@ jobs:
                       try {
                           if (slots.isEmpty()) restoreFromStore()
                           if (intent?.action == A_FORCE_TICK) {
+                              // 定时唤醒：检查每个计时器是否到了阶段结束时间
                               slots.values.forEach { slot ->
                                   if (slot.running) {
                                       if (slot.waiting) {
@@ -1046,21 +1140,33 @@ jobs:
                   super.onDestroy()
               }
 
+              // 一个 Stage 的唯一键
+              // 带时间的用 "startMin|minutes"，不带时间的用 "name|minutes"
               private fun keyOf(s: Stage): String =
                   if (s.startMin >= 0) "${s.startMin}|${s.minutes}" else "${s.name}|${s.minutes}"
 
+              // ==================== 追加阶段 ====================
+              // 逻辑：
+              // 1. 丢弃已过时的阶段（结束时间 <= 现在）
+              // 2. 检查重复：和现有阶段、内部之间
+              // 3. 运行中也要同步到 Store，让 UI 能立刻刷新
               private fun appendStages(kind: Int, newList: List<Stage>) {
                   try {
                       val slot = slots[kind]
                       val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
 
+                      // 丢弃已过时的阶段
                       val (past, notPast) = newList.partition { it.startMin >= 0 && it.startMin + it.minutes <= nowMin }
+
+                      // 收集现有阶段的所有 key
                       val existingKeys = mutableSetOf<String>()
                       (slot?.stages ?: Store.loadStages(this)).forEach {
                           if (it.startMin >= 0) existingKeys.add(keyOf(it))
                       }
+                      // 新阶段内部重复
                       val dupInFuture = notPast.filter { it.startMin >= 0 }
                           .groupBy { keyOf(it) }.filter { it.value.size > 1 }.keys
+                      // 和现有冲突
                       val conflictWithExisting = notPast.filter { it.startMin >= 0 && keyOf(it) in existingKeys }.map { keyOf(it) }.toSet()
                       val conflictAll = dupInFuture + conflictWithExisting
 
@@ -1081,6 +1187,7 @@ jobs:
                           return
                       }
 
+                      // 未运行：直接存 Store
                       if (slot == null || !slot.running) {
                           val saved = Store.loadStages(this)
                           val merged = mergeLists(saved, notPast)
@@ -1092,12 +1199,15 @@ jobs:
                           return
                       }
 
+                      // 运行中：合并到 slot.stages，重新定位当前阶段，并同步 Store
                       val currentStage = slot.stages.getOrNull(slot.index)
                       val pendingStage = if (slot.waiting && slot.pendingIndex in slot.stages.indices) slot.stages[slot.pendingIndex] else null
                       val merged = mergeLists(slot.stages, notPast)
                       slot.stages = merged
+                      // 关键修复：运行中也要写 Store，UI 才能立刻看到新阶段
                       Store.saveStages(this, merged)
 
+                      // 用 name+minutes+startMin 三元组重新定位当前阶段（改名也能定位到）
                       if (currentStage != null) {
                           val ni = merged.indexOfFirst {
                               it.name == currentStage.name && it.minutes == currentStage.minutes && it.startMin == currentStage.startMin
@@ -1131,6 +1241,8 @@ jobs:
                   return result.sortedBy { if (it.startMin >= 0) it.startMin else Int.MAX_VALUE }
               }
 
+              // 计时器运行时持有 PARTIAL_WAKE_LOCK，保证 CPU 不睡眠
+              // 否则锁屏后 Handler 的每秒 tick 会被系统挂起
               private fun acquireTimerWakeLock() {
                   try {
                       if (timerWakeLock?.isHeld == true) return
@@ -1196,6 +1308,7 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
+              // 运行时调整时间
               private fun adjustTime(slot: Slot, deltaMs: Long) {
                   try {
                       if (slot.waiting) {
@@ -1212,27 +1325,39 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
+              // 启动新会话
               private fun startNewSession(kind: Int) {
                   try {
                       val slot = slots[kind] ?: return
                       slot.running = true; slot.paused = false; slot.waiting = false; slot.finished = false
                       acquireTimerWakeLock()
                       if (slot.stages.any { it.startMin >= 0 }) {
+                          // 有时间段的表单：智能定位到当前时间所在的阶段
                           val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
                           var idx = -1; var elapsedMs = 0L
                           for (i in slot.stages.indices) {
                               val s = slot.stages[i]
                               if (s.startMin < 0) continue
-                              if (nowMin >= s.startMin && nowMin < s.startMin + s.minutes) { idx = i; elapsedMs = (nowMin - s.startMin) * 60_000L; break }
+                              if (nowMin >= s.startMin && nowMin < s.startMin + s.minutes) {
+                                  idx = i; elapsedMs = (nowMin - s.startMin) * 60_000L; break
+                              }
                           }
                           if (idx < 0) {
-                              val future = slot.stages.indices.filter { slot.stages[it].startMin >= 0 && slot.stages[it].startMin > nowMin }.minByOrNull { slot.stages[it].startMin }
+                              // 不在任何阶段内：找下一个即将开始的
+                              val future = slot.stages.indices.filter {
+                                  slot.stages[it].startMin >= 0 && slot.stages[it].startMin > nowMin
+                              }.minByOrNull { slot.stages[it].startMin }
                               if (future != null) startWaiting(kind, future, slot.stages[future])
                               else startStage(kind, 0, 0L)
                           } else startStage(kind, idx, elapsedMs)
-                      } else startStage(kind, 0, 0L)
+                      } else {
+                          // 无时间段：直接从头开始
+                          startStage(kind, 0, 0L)
+                      }
                   } catch (e: Throwable) {}
               }
+
+              // 开始一个阶段
               private fun startStage(kind: Int, i: Int, elapsedMs: Long = 0L) {
                   try {
                       val slot = slots[kind] ?: return
@@ -1246,6 +1371,8 @@ jobs:
                       persistSlot(slot)
                   } catch (e: Throwable) {}
               }
+
+              // 等待下一个阶段开始
               private fun startWaiting(kind: Int, nextIdx: Int, nextStage: Stage) {
                   try {
                       val slot = slots[kind] ?: return
@@ -1257,6 +1384,8 @@ jobs:
                       startTickerFor(slot)
                   } catch (e: Throwable) {}
               }
+
+              // 计算距离下一阶段开始的毫秒数
               private fun computeGap(next: Stage): Long {
                   if (next.startMin < 0) return 0L
                   val now = LocalDateTime.now()
@@ -1265,6 +1394,7 @@ jobs:
                   val target = now.toLocalDate().atTime(next.startMin / 60, next.startMin % 60)
                   return Duration.between(now, target).toMillis().coerceAtLeast(0)
               }
+
               private fun doPause(slot: Slot) {
                   try {
                       if (slot.paused) return
@@ -1299,6 +1429,7 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
+              // 阶段结束：响铃 + 推进到下一阶段
               private fun stageFinished(kind: Int) {
                   try {
                       val slot = slots[kind] ?: return
@@ -1308,6 +1439,14 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
+              // 推进到下一阶段
+              // 逻辑：
+              // - 无时间段阶段：直接开始
+              // - 有时间段阶段：
+              //   * 现在还没到开始时间：等待
+              //   * 已经开始但没结束：扣掉已过时间后开始
+              //   * 已完全过去：跳过继续找
+              // - 到最后阶段：结束
               private fun advanceToNext(kind: Int, slot: Slot, fromAlarm: Boolean) {
                   try {
                       var loops = 0
@@ -1321,29 +1460,27 @@ jobs:
                               slot.loop -> 0
                               else -> -1
                           }
-                          if (targetIdx < 0) {
-                              scheduleFinishSlot(kind, slot, fromAlarm)
-                              return
-                          }
+                          if (targetIdx < 0) { scheduleFinishSlot(kind, slot, fromAlarm); return }
                           val next = slot.stages[targetIdx]
-                          if (next.startMin < 0) {
-                              startStage(kind, targetIdx, 0L)
-                              return
-                          }
+                          if (next.startMin < 0) { startStage(kind, targetIdx, 0L); return }
                           val now = LocalDateTime.now()
                           val nowMin = now.hour * 60 + now.minute
                           if (nowMin < next.startMin) {
+                              // 还没到
                               val target = now.toLocalDate().atTime(next.startMin / 60, next.startMin % 60)
                               val gap = Duration.between(now, target).toMillis().coerceAtLeast(0)
                               if (gap > 30_000) startWaiting(kind, targetIdx, next) else startStage(kind, targetIdx, 0L)
                               return
                           }
+                          // 已经过开始时间
                           val elapsedMs = (nowMin - next.startMin).coerceAtLeast(0) * 60_000L
                           val totalMs = next.minutes * 60_000L
                           if (elapsedMs >= totalMs) {
+                              // 整段都过了，跳到下一个
                               currentIdx = targetIdx
                               continue
                           }
+                          // 在阶段内，扣掉已过时间
                           startStage(kind, targetIdx, elapsedMs)
                           return
                       }
@@ -1351,13 +1488,11 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
+              // 结束阶段：先让响铃播 3 秒再完全停止服务
               private fun scheduleFinishSlot(kind: Int, slot: Slot, fromAlarm: Boolean) {
                   try {
                       cancelSlotAlarm(kind)
-                      slot.running = false
-                      slot.paused = false
-                      slot.waiting = false
-                      slot.finished = true
+                      slot.running = false; slot.paused = false; slot.waiting = false; slot.finished = true
                       stopTicker(kind)
                       Store.clearSlotState(this, kind)
                       _state.value = _state.value + (kind to (_state.value[kind]?.copy(running = false, finished = true, ringing = _state.value[kind]?.ringing ?: false) ?: SlotStatus(kind = kind, finished = true)))
@@ -1408,6 +1543,8 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
+              // 设置阶段结束的 Alarm
+              // 用 setAlarmClock：不需要 SCHEDULE_EXACT_ALARM 权限，能穿透 Doze
               private fun setSlotAlarm(kind: Int, triggerAt: Long) {
                   try {
                       val am = getSystemService(AlarmManager::class.java) ?: return
@@ -1421,14 +1558,7 @@ jobs:
                           PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                       try {
                           am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showPi), op)
-                      } catch (e: Throwable) {
-                          try {
-                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                  if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
-                                  else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
-                              } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, op)
-                          } catch (t: Throwable) {}
-                      }
+                      } catch (e: Throwable) {}
                   } catch (e: Throwable) {}
               }
               private fun cancelSlotAlarm(kind: Int) {
@@ -1438,6 +1568,8 @@ jobs:
                       am.cancel(pi)
                   } catch (e: Throwable) {}
               }
+
+              // 停止铃声
               private fun stopRingtone(checkFinished: Boolean = true) {
                   try {
                       try { mediaPlayer?.stop() } catch (e: Throwable) {}
@@ -1449,7 +1581,11 @@ jobs:
                       wakeLock = null
                       try { stopService(Intent(this, AlarmOverlayService::class.java)) } catch (e: Throwable) {}
                       _state.value = _state.value.mapValues { it.value.copy(ringing = false) }
-                      NotificationManagerCompat.from(this).cancel(RING_ID)
+                      // 关键修复：用 currentRingNotifId 精确 cancel 当前响铃通知
+                      if (currentRingNotifId > 0) {
+                          NotificationManagerCompat.from(this).cancel(currentRingNotifId)
+                          currentRingNotifId = 0
+                      }
                       if (checkFinished && slots.values.none { it.running }) {
                           releaseTimerWakeLock()
                           stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1458,6 +1594,7 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
+              // 启动每秒 tick（用 Handler 而非协程，避免协程被系统挂起）
               private fun startTickerFor(slot: Slot) {
                   try {
                       stopTicker(slot.kind)
@@ -1517,6 +1654,8 @@ jobs:
                   return try { Store.loadTasks(this).filter { it.stageKey == key && !it.done } } catch (e: Throwable) { emptyList() }
               }
 
+              // 播放铃声 + 弹全屏通知 + 启动悬浮窗 + 拉 Activity
+              // 这是锁屏弹窗的核心方法，四路并行
               private fun playAlarm(kind: Int) {
                   try {
                       val soundOn = Store.loadSoundFor(this, kind)
@@ -1526,6 +1665,7 @@ jobs:
                       val ringDur = Store.loadRingDurationFor(this, kind)
 
                       _state.value = _state.value + (kind to (_state.value[kind]?.copy(ringing = true) ?: SlotStatus(kind = kind, ringing = true)))
+                      // 持 WakeLock 保证响铃期间 CPU 不睡眠
                       try { wakeLock?.release() } catch (e: Throwable) {}
                       try {
                           val pm = getSystemService(PowerManager::class.java)
@@ -1533,6 +1673,7 @@ jobs:
                           wakeLock?.acquire(180_000L)
                       } catch (e: Throwable) {}
 
+                      // 1) 响铃
                       if (soundOn) {
                           try {
                               mediaPlayer?.release()
@@ -1555,6 +1696,7 @@ jobs:
                           } catch (e: Throwable) {}
                       }
 
+                      // 2) 震动
                       if (vibrateOn) {
                           try {
                               val pattern = longArrayOf(0, 800, 400, 800, 400, 800)
@@ -1567,24 +1709,24 @@ jobs:
                           } catch (e: Throwable) {}
                       }
 
-                      if (notifOn) {
-                          try { showRingNotification(kind) } catch (e: Throwable) {}
-                      }
+                      // 3) 弹全屏通知
+                      if (notifOn) { try { showRingNotification(kind) } catch (e: Throwable) {} }
 
-                      // 悬浮窗
+                      // 4) 启动悬浮窗
                       try {
                           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
                               ContextCompat.startForegroundService(this, Intent(this, AlarmOverlayService::class.java))
                           }
                       } catch (e: Throwable) {}
 
-                      // 直接 startActivity(RingActivity) 从 Service 出发
+                      // 5) 直接 startActivity
                       try {
                           startActivity(Intent(this, RingActivity::class.java).apply {
                               addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
                           })
                       } catch (e: Throwable) {}
 
+                      // 响铃定时停止
                       ringStopJob?.cancel()
                       if (ringDur > 0) {
                           ringStopJob = scope.launch {
@@ -1594,6 +1736,8 @@ jobs:
                       }
                   } catch (e: Throwable) {}
               }
+
+              // 显示响铃通知（含 fullScreenIntent）
               private fun showRingNotification(kind: Int) {
                   try {
                       val slot = slots[kind] ?: return
@@ -1618,9 +1762,13 @@ jobs:
                           .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setCategory(NotificationCompat.CATEGORY_ALARM)
                           .setAutoCancel(false).addAction(android.R.drawable.ic_media_pause, "关闭铃声", stopPi)
                           .setPriority(NotificationCompat.PRIORITY_MAX).setSilent(true).setOngoing(true).build()
-                      NotificationManagerCompat.from(this).notify(RING_ID, n)
+                      // 关键修复：用递增的通知 ID，避免第二次 notify 时 fullScreenIntent 不触发
+                      ringNotifIdCounter++
+                      currentRingNotifId = RING_ID + (ringNotifIdCounter % 1000)
+                      NotificationManagerCompat.from(this).notify(currentRingNotifId, n)
                   } catch (e: Throwable) {}
               }
+
               private fun createChannels() {
                   val mgr = getSystemService(NotificationManager::class.java)
                   if (mgr?.getNotificationChannel(CH) == null) {
@@ -1642,6 +1790,7 @@ jobs:
                   else startForeground(BASE_NOTIF_ID, n)
               }
 
+              // 更新计时器通知（用 Chronometer 让系统自绘倒计时，不受限流影响）
               private fun notifySlot(slot: Slot) {
                   try {
                       if (!Store.loadNotificationFor(this, slot.kind)) {
@@ -1706,39 +1855,6 @@ jobs:
           }
           TS_EOF
 
-          cat > app/src/main/java/com/example/looptimer/LaunchActivity.kt <<'LA_EOF'
-          package com.example.looptimer
-
-          import android.content.Intent
-          import android.os.Build
-          import android.os.Bundle
-          import android.view.WindowManager
-          import androidx.activity.ComponentActivity
-
-          class LaunchActivity : ComponentActivity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  try {
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                          setShowWhenLocked(true)
-                          setTurnScreenOn(true)
-                      } else {
-                          @Suppress("DEPRECATION")
-                          window.addFlags(
-                              WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                                      or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                          )
-                      }
-                      startActivity(Intent(this, RingActivity::class.java).apply {
-                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                      })
-                  } catch (e: Throwable) {}
-                  finish()
-                  overridePendingTransition(0, 0)
-              }
-          }
-          LA_EOF
-
           cat > app/src/main/java/com/example/looptimer/RingActivity.kt <<'RA_EOF'
           package com.example.looptimer
 
@@ -1757,6 +1873,8 @@ jobs:
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
 
+          // 响铃界面：全屏显示"关闭铃声"按钮
+          // 通过 manifest 的 showWhenLocked + turnScreenOn 保证锁屏可见
           class RingActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -1893,6 +2011,9 @@ jobs:
               }
           }
 
+          // ============ 通用 UI 组件 ============
+
+          // 紧凑的文本输入框
           @Composable
           fun CompactTextField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
                                placeholder: String = "", keyboardType: KeyboardType = KeyboardType.Text,
@@ -1970,6 +2091,7 @@ jobs:
               }
           }
 
+          // 时长输入（带 -5 -1 +1 +5 按钮）
           @Composable
           fun DurationInput(value: Int, enabled: Boolean, onChange: (Int) -> Unit, min: Int = 1, max: Int = 999) {
               var text by remember { mutableStateOf(value.toString()) }
@@ -1997,6 +2119,7 @@ jobs:
               }
           }
 
+          // 自研 chip，彻底解决文字换行
           @Composable
           fun SmallChip(selected: Boolean, enabled: Boolean, text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
               val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
@@ -2014,6 +2137,7 @@ jobs:
               }
           }
 
+          // 权限检查卡片：悬浮窗、全屏通知
           @Composable
           fun PermissionsCheck() {
               val ctx = LocalContext.current
@@ -2071,6 +2195,8 @@ jobs:
                   }
               }
           }
+
+          // ============ 计时 Tab ============
 
           @Composable
           fun TimerTab() {
@@ -2135,11 +2261,13 @@ jobs:
               val loopStages = remember { Store.loadLoopStages(ctx) }
               val running by remember { derivedStateOf { slots[2]?.running == true } }
 
+              // 追加成功时刷新本地列表
               LaunchedEffect(appendResult) {
                   if (appendResult != null && appendResult!!.added > 0) {
                       formStages = Store.loadStages(ctx)
                   }
               }
+              // 计时状态变化时也刷新（确保停止后编辑能生效）
               LaunchedEffect(running) {
                   formStages = Store.loadStages(ctx)
               }
@@ -2159,20 +2287,25 @@ jobs:
                           formStages = emptyList()
                           Store.saveStages(ctx, formStages)
                       }) }
+                  // 每个阶段只显示一行，点击打开编辑弹窗
                   itemsIndexed(formStages, key = { i, _ -> i }) { i, st ->
                       FormStageOneLine(st, onClick = if (running) null else { { editingIndex = i } })
                   }
                   item { FormPanelFooter(formStages, loopStages, scheduleEnabled, running,
                       onScheduleChange = {
-                          scheduleEnabled = it; Store.saveScheduleEnabled(ctx, it)
+                          scheduleEnabled = it
+                          Store.saveScheduleEnabled(ctx, it)
+                          // 开启时立即设置 alarm（不用等下次打开）
                           if (it) ScheduleReceiver.scheduleNext(ctx) else ScheduleReceiver.cancel(ctx)
                       },
                       onGenerate = { s, e, template ->
                           val gen = fillSchedule(s, e, template)
                           Store.saveLastTemplate(ctx, gen)
                           if (running) {
+                              // 运行中：交给服务处理（含去重 + 冲突检查）
                               TimerService.append(ctx, 2, gen)
                           } else {
+                              // 未运行：直接本地合并
                               val merged = mergeStages(formStages, gen)
                               formStages = merged
                               Store.saveStages(ctx, merged)
@@ -2182,6 +2315,7 @@ jobs:
                   item { ReminderSettings(2) }
               }
 
+              // 编辑弹窗
               if (editingIndex in formStages.indices) {
                   val st = formStages[editingIndex]
                   FormStageEditDialog(
@@ -2200,6 +2334,7 @@ jobs:
                   )
               }
 
+              // 追加结果弹窗
               appendResult?.let { result ->
                   AlertDialog(
                       onDismissRequest = { TimerService.clearAppendResult() },
@@ -2215,7 +2350,8 @@ jobs:
               }
           }
 
-          // 关键：表单每阶段一行，总分钟数 3 格宽
+          // 单个阶段：一行显示（名称 + 时间段 + 总分钟数）
+          // 关键修复：总分钟数宽度改 68dp，maxLines=1，softWrap=false，避免换行
           @Composable
           fun FormStageOneLine(st: Stage, onClick: (() -> Unit)?) {
               val modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
@@ -2224,7 +2360,7 @@ jobs:
                       Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                       verticalAlignment = Alignment.CenterVertically
                   ) {
-                      // 名称
+                      // 名称，固定 72dp
                       Text(
                           st.name,
                           modifier = Modifier.width(72.dp),
@@ -2233,23 +2369,27 @@ jobs:
                           maxLines = 1,
                           overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                       )
-                      // 时间段
+                      // 时间段，弹性占满剩余
                       Text(
                           if (st.startMin >= 0) "${formatHm(st.startMin)} → ${formatHm(st.startMin + st.minutes)}"
                           else "无时间",
                           modifier = Modifier.weight(1f),
                           fontSize = 14.sp,
                           color = MaterialTheme.colorScheme.onSurfaceVariant,
-                          maxLines = 1
+                          maxLines = 1,
+                          softWrap = false,
+                          overflow = androidx.compose.ui.text.style.TextOverflow.Visible
                       )
-                      // 总分钟数固定 3 格宽（约 42dp）
+                      // 关键修复：总分钟数宽度 68dp，maxLines=1，softWrap=false，杜绝换行
                       Text(
                           "${st.minutes}分",
-                          modifier = Modifier.width(42.dp),
+                          modifier = Modifier.width(68.dp),
                           fontSize = 14.sp,
                           textAlign = TextAlign.End,
                           fontWeight = FontWeight.Medium,
-                          color = MaterialTheme.colorScheme.primary
+                          color = MaterialTheme.colorScheme.primary,
+                          maxLines = 1,
+                          softWrap = false
                       )
                       if (onClick != null) {
                           Text("✎", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary,
@@ -2301,6 +2441,7 @@ jobs:
               )
           }
 
+          // 计时器卡片
           @Composable
           fun SlotCard(kind: Int, title: String, ui: SlotStatus?, onStart: (Int, SlotStatus?) -> Unit) {
               val ctx = LocalContext.current
@@ -2356,6 +2497,7 @@ jobs:
               }
           }
 
+          // 每个模式独立的提醒设置
           @Composable
           fun ReminderSettings(kind: Int) {
               val ctx = LocalContext.current
@@ -2394,6 +2536,7 @@ jobs:
               }
           }
 
+          // 循环模式配置
           @Composable
           fun LoopConfig(loopStages: List<Stage>, loopEnabled: Boolean,
                          onStagesChange: (List<Stage>) -> Unit, onLoopChange: (Boolean) -> Unit) {
@@ -2433,6 +2576,7 @@ jobs:
               }
           }
 
+          // 自由模式配置
           @Composable
           fun FreeConfig(freeMinutes: Int, onMinutesChange: (Int) -> Unit) {
               val running by remember { derivedStateOf { TimerService.state.value[1]?.running == true } }
@@ -2445,6 +2589,7 @@ jobs:
               }
           }
 
+          // 表单面板头部（标题 + 加/清按钮）
           @Composable
           fun FormPanelHeader(count: Int, running: Boolean, onAdd: () -> Unit, onClear: () -> Unit) {
               Card(Modifier.fillMaxWidth()) {
@@ -2456,6 +2601,7 @@ jobs:
               }
           }
 
+          // 表单面板底部（生成 + 每天自动执行）
           @Composable
           fun FormPanelFooter(formStages: List<Stage>, loopStages: List<Stage>, scheduleEnabled: Boolean, running: Boolean,
                               onScheduleChange: (Boolean) -> Unit,
@@ -2472,6 +2618,7 @@ jobs:
               }
           }
 
+          // 按模板填充时间段
           fun fillSchedule(startMin: Int, endMin: Int, template: List<Stage>): List<Stage> {
               if (startMin >= endMin || template.isEmpty()) return emptyList()
               val out = mutableListOf<Stage>()
@@ -2485,6 +2632,7 @@ jobs:
               return out
           }
 
+          // 合并两批阶段（去重 + 按 startMin 排序）
           fun mergeStages(old: List<Stage>, add: List<Stage>): List<Stage> {
               val result = mutableListOf<Stage>()
               val seenKeys = mutableSetOf<String>()
@@ -2505,6 +2653,7 @@ jobs:
               return out
           }
 
+          // 生成面板（模板来源 + 时间段 + 追加按钮）
           @Composable
           fun GeneratePanel(formStages: List<Stage>, loopStages: List<Stage>, running: Boolean,
                             onGenerate: (start: Int, end: Int, template: List<Stage>) -> Unit) {
@@ -2605,6 +2754,8 @@ jobs:
               }
           }
 
+          // ============ 待办 Tab ============
+
           @Composable
           fun TodoTab() {
               val ctx = LocalContext.current
@@ -2668,6 +2819,7 @@ jobs:
               }
           }
 
+          // 待办/日程编辑弹窗
           @Composable
           fun TaskDialog(task: Task, stages: List<Stage>, onDismiss: () -> Unit, onSave: (Task, Long) -> Unit) {
               var title by remember { mutableStateOf(task.title) }
@@ -2779,6 +2931,7 @@ jobs:
               }
           }
 
+          // 用 AlarmManager 设置待办提醒
           fun scheduleReminder(ctx: Context, id: Int, title: String, timeMs: Long) {
               if (timeMs <= System.currentTimeMillis()) return
               try {
@@ -2792,6 +2945,8 @@ jobs:
                   } else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timeMs, pi)
               } catch (e: Throwable) {}
           }
+
+          // ============ 日历 Tab ============
 
           @Composable
           fun CalendarTab() {
