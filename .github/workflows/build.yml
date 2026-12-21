@@ -2150,7 +2150,7 @@ jobs:
           }
 
           @Composable
-          fun SmallChip(selected: Boolean, enabled: Boolean, text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+          fun SmallChip(selected: Boolean, enabled: Boolean, text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
               val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
               val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
               Box(
