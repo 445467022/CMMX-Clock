@@ -2275,10 +2275,10 @@ jobs:
 
           @Composable
           fun SlotCard(kind: Int, title: String, status: SlotStatus?,
-                       onStart: (Int, Boolean) -> Unit,
                        onAppendLast: (() -> Unit)? = null,
                        onAppendTemplate: (() -> Unit)? = null,
-                       onAppendManual: (() -> Unit)? = null) {
+                       onAppendManual: (() -> Unit)? = null,
+                       onStart: (Int, Boolean) -> Unit) {
               val ctx = LocalContext.current
               Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
                   containerColor = if (status?.running == true) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
