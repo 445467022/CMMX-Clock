@@ -57,8 +57,8 @@ jobs:
                   applicationId = "com.example.looptimer"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 31
-                  versionName = "10.1"
+                  versionCode = 32
+                  versionName = "10.2"
               }
               buildTypes { release { isMinifyEnabled = false } }
               compileOptions {
@@ -145,7 +145,7 @@ jobs:
           import org.json.JSONObject
 
           data class Stage(val name: String, val minutes: Int, val startMin: Int = -1) {
-              fun key(): String = if (startMin >= 0) "${formatHm(startMin)}-${formatHm(startMin + minutes)}" else ""
+              fun key(): String = if (startMin >= 0) "${formatHmCrossDay(startMin)}-${formatHmCrossDay(startMin + minutes)}" else ""
           }
 
           data class Task(
@@ -191,7 +191,6 @@ jobs:
                   } catch (e: Exception) {}
               }
 
-              // ============ 「上次表单」：上次点"开始"时的完整表单快照 ============
               fun loadLastStartStages(c: Context): List<Stage> {
                   val raw = sp(c).getString("last_start_stages", null) ?: return emptyList()
                   return try {
@@ -229,25 +228,6 @@ jobs:
                   } catch (e: Exception) {}
               }
               private fun defaultLoopStages() = listOf(Stage("工作", 30), Stage("休息", 5))
-
-              // ============ 「上次模板」：上次点"开始"时的纯时长模板（不含时间） ============
-              fun loadLastTemplate(c: Context): List<Stage> {
-                  val raw = sp(c).getString("last_template", null) ?: return emptyList()
-                  return try {
-                      val a = JSONArray(raw)
-                      List(a.length()) { i ->
-                          val o = a.getJSONObject(i)
-                          Stage(o.optString("name"), o.optInt("minutes", 10), -1)
-                      }
-                  } catch (e: Exception) { emptyList() }
-              }
-              fun saveLastTemplate(c: Context, l: List<Stage>) {
-                  try {
-                      val a = JSONArray()
-                      l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes)) }
-                      sp(c).edit().putString("last_template", a.toString()).apply()
-                  } catch (e: Exception) {}
-              }
 
               fun loadLoop(c: Context) = sp(c).getBoolean("loop", true)
               fun saveLoop(c: Context, v: Boolean) = sp(c).edit().putBoolean("loop", v).apply()
@@ -316,14 +296,11 @@ jobs:
                               for (j in 0 until ta.length()) times.add(ta.getString(j))
                           }
                           IntervalReminder(
-                              id = o.optLong("id"),
-                              title = o.optString("title"),
-                              symbol = o.optString("symbol"),
+                              id = o.optLong("id"), title = o.optString("title"), symbol = o.optString("symbol"),
                               startDate = o.optString("startDate"),
                               intervalValue = o.optInt("intervalValue", 1).coerceAtLeast(1),
                               intervalUnit = o.optString("intervalUnit", "DAY"),
-                              times = times,
-                              endDate = o.optString("endDate"),
+                              times = times, endDate = o.optString("endDate"),
                               enabled = o.optBoolean("enabled", true),
                               soundEnabled = o.optBoolean("soundEnabled", true),
                               vibrateEnabled = o.optBoolean("vibrateEnabled", true),
@@ -338,8 +315,7 @@ jobs:
                   try {
                       val a = JSONArray()
                       l.forEach {
-                          val ta = JSONArray()
-                          it.times.forEach { t -> ta.put(t) }
+                          val ta = JSONArray(); it.times.forEach { t -> ta.put(t) }
                           a.put(JSONObject()
                               .put("id", it.id).put("title", it.title).put("symbol", it.symbol)
                               .put("startDate", it.startDate).put("intervalValue", it.intervalValue)
@@ -360,8 +336,7 @@ jobs:
                       List(a.length()) { i ->
                           val o = a.getJSONObject(i)
                           DayEvent(
-                              id = o.optLong("id"),
-                              date = o.optString("date"),
+                              id = o.optLong("id"), date = o.optString("date"),
                               title = o.optString("title"),
                               colorIndex = o.optInt("colorIndex", 0).coerceIn(0, 5),
                               note = o.optString("note")
@@ -390,6 +365,21 @@ jobs:
               return "%02d:%02d".format(sec / 60, sec % 60)
           }
           fun formatHm(min: Int): String = "%02d:%02d".format(min / 60, min % 60)
+
+          // 跨天显示：min 是绝对分钟数（0 = 运行起始日 0 点）
+          fun formatHmCrossDay(min: Int): String {
+              if (min < 0) return ""
+              val day = min / 1440
+              val m = min % 1440
+              val prefix = when (day) {
+                  0 -> ""
+                  1 -> "次日 "
+                  2 -> "后天 "
+                  else -> "+${day}d "
+              }
+              return "$prefix${formatHm(m)}"
+          }
+
           fun parseHm(s: String): Int? {
               val parts = s.trim().split(":")
               if (parts.size != 2) return null
@@ -990,7 +980,7 @@ jobs:
 
                   fun scheduleNext(ctx: Context) {
                       try {
-                          val timed = Store.loadStages(ctx).filter { it.startMin >= 0 }
+                          val timed = Store.loadStages(ctx).filter { it.startMin in 0..1439 }
                           if (timed.isEmpty()) return
                           val firstStartMin = timed.minOf { it.startMin }
                           setAlarmAt(ctx, firstStartMin)
@@ -1085,9 +1075,10 @@ jobs:
           import kotlinx.coroutines.flow.asStateFlow
           import org.json.JSONArray
           import org.json.JSONObject
-          import java.time.Duration
+          import java.time.LocalDate
           import java.time.LocalDateTime
           import java.time.LocalTime
+          import java.time.temporal.ChronoUnit
 
           data class SlotStatus(
               val kind: Int = 0, val running: Boolean = false, val paused: Boolean = false,
@@ -1113,6 +1104,7 @@ jobs:
               var nextStartAtMs = 0L
               var running = false
               var finished = false
+              var runStartDate: String = ""   // 运行起始日（ISO 日期）
           }
 
           class TimerService : Service() {
@@ -1131,6 +1123,7 @@ jobs:
                   const val EXTRA_KIND = "kind"
                   const val EXTRA_DELTA = "delta_ms"
                   const val EXTRA_ANNOUNCE = "announce"
+                  const val EXTRA_OVERRIDE = "override"
 
                   private const val CH = "loop_timer_channel_v14"
                   private const val RING_CH = "loop_timer_ring_v13"
@@ -1171,11 +1164,11 @@ jobs:
                           })
                       } catch (e: Throwable) {}
                   }
-                  fun append(ctx: Context, kind: Int, newStages: List<Stage>) {
+                  fun append(ctx: Context, kind: Int, newStages: List<Stage>, override: Boolean = false) {
                       try {
                           ContextCompat.startForegroundService(ctx, Intent(ctx, TimerService::class.java).apply {
                               action = A_APPEND_STAGES; putExtra(EXTRA_KIND, kind)
-                              putExtra(EXTRA_STAGES, encode(newStages))
+                              putExtra(EXTRA_STAGES, encode(newStages)); putExtra(EXTRA_OVERRIDE, override)
                           })
                       } catch (e: Throwable) {}
                   }
@@ -1247,6 +1240,7 @@ jobs:
                               if (list.isEmpty()) return START_STICKY
                               stopTicker(kind)
                               val slot = Slot(kind, list, intent.getBooleanExtra(EXTRA_LOOP, false))
+                              slot.runStartDate = LocalDate.now().toString()
                               slots[kind] = slot
                               val announce = intent.getBooleanExtra(EXTRA_ANNOUNCE, false)
                               startNewSession(kind, announce)
@@ -1262,7 +1256,8 @@ jobs:
                           }
                           A_APPEND_STAGES -> {
                               val newList = decode(intent.getStringExtra(EXTRA_STAGES))
-                              if (newList.isNotEmpty()) appendStages(kind, newList)
+                              val override = intent.getBooleanExtra(EXTRA_OVERRIDE, false)
+                              if (newList.isNotEmpty()) appendStages(kind, newList, override)
                           }
                       }
                   } catch (e: Throwable) {}
@@ -1285,69 +1280,88 @@ jobs:
               private fun keyOf(s: Stage): String =
                   if (s.startMin >= 0) "${s.startMin}|${s.minutes}" else "${s.name}|${s.minutes}"
 
-              private fun appendStages(kind: Int, newList: List<Stage>) {
+              private fun appendStages(kind: Int, newList: List<Stage>, override: Boolean) {
                   try {
                       val slot = slots[kind]
                       val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
-                      val (past, notPast) = newList.partition { it.startMin >= 0 && it.startMin + it.minutes <= nowMin }
+                      // 跨天判断：如果 newList 的 startMin 都 > 1440，就不过时
+                      val (past, notPast) = newList.partition { it.startMin in 0..1439 && it.startMin + it.minutes <= nowMin }
                       val existingKeys = mutableSetOf<String>()
-                      (slot?.stages ?: Store.loadStages(this)).forEach {
-                          if (it.startMin >= 0) existingKeys.add(keyOf(it))
-                      }
+                      val existingList = slot?.stages ?: Store.loadStages(this)
+                      existingList.forEach { if (it.startMin >= 0) existingKeys.add(keyOf(it)) }
                       val dupInFuture = notPast.filter { it.startMin >= 0 }
                           .groupBy { keyOf(it) }.filter { it.value.size > 1 }.keys
                       val conflictWithExisting = notPast.filter { it.startMin >= 0 && keyOf(it) in existingKeys }.map { keyOf(it) }.toSet()
                       val conflictAll = dupInFuture + conflictWithExisting
 
-                      if (conflictAll.isNotEmpty()) {
+                      if (conflictAll.isNotEmpty() && !override) {
                           val msgs = notPast.filter { keyOf(it) in conflictAll }.map { it.key() }.distinct()
                           _appendResult.value = AppendResult(
                               added = 0, skippedPast = past.size, conflicts = msgs,
-                              message = "以下阶段与现有阶段重复，请重新输入：\n" + msgs.joinToString("\n") { "  ${it}" }
+                              message = "以下阶段与现有阶段重复：\n" + msgs.joinToString("\n") { "  ${it}" }
                           )
                           return
                       }
                       if (notPast.isEmpty()) {
                           _appendResult.value = AppendResult(0, past.size, listOf(),
-                              if (past.isNotEmpty()) "所有阶段已过时（结束时间早于现在），未追加" else "没有可追加的阶段")
+                              if (past.isNotEmpty()) "所有阶段已过时，未追加" else "没有可追加的阶段")
                           return
                       }
+
                       if (slot == null || !slot.running) {
                           val saved = Store.loadStages(this)
-                          Store.saveStages(this, mergeLists(saved, notPast))
+                          val merged = mergeLists(saved, notPast, override)
+                          Store.saveStages(this, merged)
                           _appendResult.value = AppendResult(notPast.size, past.size, listOf(),
-                              "已追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时阶段" else "")
+                              "已追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时" else "")
                           return
                       }
+
+                      // 运行中：检查当前阶段是否会被覆盖
                       val currentStage = slot.stages.getOrNull(slot.index)
+                      val currentWillOverride = override && currentStage != null
+                          && notPast.any { keyOf(it) == keyOf(currentStage) }
                       val pendingStage = if (slot.waiting && slot.pendingIndex in slot.stages.indices) slot.stages[slot.pendingIndex] else null
-                      val merged = mergeLists(slot.stages, notPast)
+                      val pendingWillOverride = override && pendingStage != null
+                          && notPast.any { keyOf(it) == keyOf(pendingStage) }
+
+                      val merged = mergeLists(slot.stages, notPast, override)
                       slot.stages = merged
                       Store.saveStages(this, merged)
+
+                      // 4.5 B：当前阶段被覆盖 → 停下当前阶段
+                      if (currentWillOverride) {
+                          stopSlot(slot.kind)
+                          _appendResult.value = AppendResult(notPast.size, past.size, listOf(),
+                              "当前阶段已被覆盖，计时已停止，请重新开始")
+                          return
+                      }
+
                       if (currentStage != null) {
                           val ni = merged.indexOfFirst { it.name == currentStage.name && it.minutes == currentStage.minutes && it.startMin == currentStage.startMin }
                           if (ni >= 0) slot.index = ni
                       }
-                      if (pendingStage != null && slot.waiting) {
+                      if (pendingStage != null && slot.waiting && !pendingWillOverride) {
                           val ni = merged.indexOfFirst { it.name == pendingStage.name && it.minutes == pendingStage.minutes && it.startMin == pendingStage.startMin }
                           if (ni >= 0) slot.pendingIndex = ni
                       }
                       persistSlot(slot); notifySlot(slot)
                       _appendResult.value = AppendResult(notPast.size, past.size, listOf(),
-                          "运行中追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时阶段" else "")
+                          "运行中追加 ${notPast.size} 个阶段" + if (past.isNotEmpty()) "，跳过 ${past.size} 个已过时" else "")
                   } catch (e: Throwable) {
                       _appendResult.value = AppendResult(0, 0, listOf(), "追加失败：${e.message ?: "未知错误"}")
                   }
               }
 
-              private fun mergeLists(old: List<Stage>, add: List<Stage>): List<Stage> {
-                  val result = mutableListOf<Stage>()
-                  val seenKeys = mutableSetOf<String>()
-                  (old + add).forEach { s ->
+              private fun mergeLists(old: List<Stage>, add: List<Stage>, override: Boolean): List<Stage> {
+                  val map = linkedMapOf<String, Stage>()
+                  old.forEach { s -> map[keyOf(s)] = s }
+                  add.forEach { s ->
                       val k = keyOf(s)
-                      if (seenKeys.add(k)) result.add(s)
+                      if (override) map[k] = s
+                      else if (k !in map) map[k] = s
                   }
-                  return result.sortedBy { if (it.startMin >= 0) it.startMin else Int.MAX_VALUE }
+                  return map.values.sortedBy { if (it.startMin >= 0) it.startMin else Int.MAX_VALUE }
               }
 
               private fun acquireTimerWakeLock() {
@@ -1372,6 +1386,7 @@ jobs:
                       o.put("waiting", slot.waiting); o.put("pendingIndex", slot.pendingIndex)
                       o.put("nextStartAtMs", slot.nextStartAtMs); o.put("running", slot.running)
                       o.put("finished", slot.finished); o.put("loop", slot.loop)
+                      o.put("runStartDate", slot.runStartDate)
                       o.put("stages", encodeStages(slot.stages))
                       Store.saveSlotState(this, slot.kind, o.toString())
                   } catch (e: Throwable) {}
@@ -1398,12 +1413,21 @@ jobs:
                               slot.waiting = o.optBoolean("waiting", false)
                               slot.pendingIndex = o.optInt("pendingIndex", -1)
                               slot.nextStartAtMs = o.optLong("nextStartAtMs", 0L)
+                              slot.runStartDate = o.optString("runStartDate", LocalDate.now().toString())
                               slot.running = true; slot.finished = false
                               slots[k] = slot
                               emitStateFor(slot); startTickerFor(slot)
                           } catch (e: Throwable) {}
                       }
                   } catch (e: Throwable) {}
+              }
+
+              // 计算 nowAbs（跨天用）
+              private fun nowAbs(slot: Slot): Int {
+                  val now = LocalDateTime.now()
+                  val runStartDate = try { LocalDate.parse(slot.runStartDate) } catch (e: Exception) { now.toLocalDate() }
+                  val dayOffset = ChronoUnit.DAYS.between(runStartDate, now.toLocalDate()).toInt().coerceAtLeast(0)
+                  return now.hour * 60 + now.minute + dayOffset * 1440
               }
 
               private fun adjustTime(slot: Slot, deltaMs: Long) {
@@ -1471,20 +1495,18 @@ jobs:
                   try {
                       val slot = slots[kind] ?: return
                       slot.waiting = true; slot.paused = false; slot.pendingIndex = nextIdx
-                      val gap = computeGap(nextStage)
+                      val gap = computeGap(nextStage, slot)
                       slot.nextStartAtMs = System.currentTimeMillis() + gap
                       emitStateFor(slot); notifySlot(slot); setSlotAlarm(kind, slot.nextStartAtMs)
                       persistSlot(slot); startTickerFor(slot)
                   } catch (e: Throwable) {}
               }
 
-              private fun computeGap(next: Stage): Long {
+              private fun computeGap(next: Stage, slot: Slot): Long {
                   if (next.startMin < 0) return 0L
-                  val now = LocalDateTime.now()
-                  val nowMin = now.hour * 60 + now.minute
-                  if (nowMin >= next.startMin) return 0L
-                  val target = now.toLocalDate().atTime(next.startMin / 60, next.startMin % 60)
-                  return Duration.between(now, target).toMillis().coerceAtLeast(0)
+                  val abs = nowAbs(slot)
+                  if (abs >= next.startMin) return 0L
+                  return ((next.startMin - abs) * 60_000L).coerceAtLeast(0)
               }
 
               private fun doPause(slot: Slot) {
@@ -1542,15 +1564,13 @@ jobs:
                           if (targetIdx < 0) { scheduleFinishSlot(kind, slot, fromAlarm); return }
                           val next = slot.stages[targetIdx]
                           if (next.startMin < 0) { startStage(kind, targetIdx, 0L); return }
-                          val now = LocalDateTime.now()
-                          val nowMin = now.hour * 60 + now.minute
-                          if (nowMin < next.startMin) {
-                              val target = now.toLocalDate().atTime(next.startMin / 60, next.startMin % 60)
-                              val gap = Duration.between(now, target).toMillis().coerceAtLeast(0)
+                          val abs = nowAbs(slot)
+                          if (abs < next.startMin) {
+                              val gap = (next.startMin - abs) * 60_000L
                               if (gap > 30_000) startWaiting(kind, targetIdx, next) else startStage(kind, targetIdx, 0L)
                               return
                           }
-                          val elapsedMs = (nowMin - next.startMin).coerceAtLeast(0) * 60_000L
+                          val elapsedMs = (abs - next.startMin).coerceAtLeast(0) * 60_000L
                           val totalMs = next.minutes * 60_000L
                           if (elapsedMs >= totalMs) { currentIdx = targetIdx; continue }
                           startStage(kind, targetIdx, elapsedMs); return
@@ -2012,6 +2032,26 @@ jobs:
               "DAY" -> "天"; "WEEK" -> "周"; "MONTH" -> "月"; "YEAR" -> "年"; else -> u
           }
 
+          // 模板铺开：从 startMin 开始，按模板（循环）铺到 endMin，最后一段截断
+          fun expandTemplate(template: List<Stage>, startMin: Int, endMin: Int): List<Stage> {
+              if (template.isEmpty()) return emptyList()
+              val actualEnd = if (endMin <= startMin) endMin + 1440 else endMin
+              val result = mutableListOf<Stage>()
+              var cursor = startMin
+              var idx = 0
+              var guard = 0
+              while (cursor < actualEnd && guard++ < 2000) {
+                  val tpl = template[idx % template.size]
+                  val remain = actualEnd - cursor
+                  val dur = minOf(tpl.minutes, remain)
+                  if (dur <= 0) break
+                  result.add(Stage(tpl.name, dur, cursor))
+                  cursor += dur
+                  idx++
+              }
+              return result
+          }
+
           class MainActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -2079,9 +2119,9 @@ jobs:
               val h = parts.getOrNull(0) ?: ""
               val m = parts.getOrNull(1) ?: ""
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                  CompactTextField(h, { v -> onChange("${v.filter { it.isDigit() }.take(2)}:$m") }, Modifier.width(44.dp), enabled, "HH", KeyboardType.Number, textStyle)
+                  CompactTextField(h, { v -> onChange("${v.filter { it.isDigit() }.take(2)}:$m") }, Modifier.width(42.dp), enabled, "HH", KeyboardType.Number, textStyle)
                   Text(":", style = textStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary))
-                  CompactTextField(m, { v -> onChange("$h:${v.filter { it.isDigit() }.take(2)}") }, Modifier.width(44.dp), enabled, "MM", KeyboardType.Number, textStyle)
+                  CompactTextField(m, { v -> onChange("$h:${v.filter { it.isDigit() }.take(2)}") }, Modifier.width(42.dp), enabled, "MM", KeyboardType.Number, textStyle)
               }
           }
 
@@ -2092,11 +2132,11 @@ jobs:
               val m = parts.getOrNull(1) ?: ""
               val d = parts.getOrNull(2) ?: ""
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                  CompactTextField(y, { v -> onChange("${v.filter { it.isDigit() }.take(4)}-$m-$d") }, Modifier.width(60.dp), enabled, "YYYY", KeyboardType.Number)
+                  CompactTextField(y, { v -> onChange("${v.filter { it.isDigit() }.take(4)}-$m-$d") }, Modifier.width(58.dp), enabled, "YYYY", KeyboardType.Number)
                   Text("-", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                  CompactTextField(m, { v -> onChange("$y-${v.filter { it.isDigit() }.take(2)}-$d") }, Modifier.width(40.dp), enabled, "MM", KeyboardType.Number)
+                  CompactTextField(m, { v -> onChange("$y-${v.filter { it.isDigit() }.take(2)}-$d") }, Modifier.width(38.dp), enabled, "MM", KeyboardType.Number)
                   Text("-", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                  CompactTextField(d, { v -> onChange("$y-$m-${v.filter { it.isDigit() }.take(2)}") }, Modifier.width(40.dp), enabled, "DD", KeyboardType.Number)
+                  CompactTextField(d, { v -> onChange("$y-$m-${v.filter { it.isDigit() }.take(2)}") }, Modifier.width(38.dp), enabled, "DD", KeyboardType.Number)
               }
           }
 
@@ -2127,7 +2167,6 @@ jobs:
               }
           }
 
-          // 关键修复：onClick 必须是最后一个参数，否则尾随 lambda 会被当成 modifier
           @Composable
           fun SmallChip(selected: Boolean, enabled: Boolean, text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
               val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
@@ -2135,7 +2174,7 @@ jobs:
               Box(
                   modifier = modifier.clip(RoundedCornerShape(8.dp)).background(bg)
                       .clickable(enabled = enabled, onClick = onClick)
-                      .padding(horizontal = 4.dp, vertical = 6.dp),
+                      .padding(horizontal = 6.dp, vertical = 6.dp),
                   contentAlignment = Alignment.Center
               ) { Text(text, color = if (enabled) fg else fg.copy(alpha = 0.4f), fontSize = 11.sp, maxLines = 1, softWrap = false) }
           }
@@ -2235,7 +2274,11 @@ jobs:
           }
 
           @Composable
-          fun SlotCard(kind: Int, title: String, status: SlotStatus?, onStart: (Int, Boolean) -> Unit) {
+          fun SlotCard(kind: Int, title: String, status: SlotStatus?,
+                       onStart: (Int, Boolean) -> Unit,
+                       onAppendLast: (() -> Unit)? = null,
+                       onAppendTemplate: (() -> Unit)? = null,
+                       onAppendManual: (() -> Unit)? = null) {
               val ctx = LocalContext.current
               Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
                   containerColor = if (status?.running == true) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
@@ -2259,6 +2302,19 @@ jobs:
                               else Button(onClick = { TimerService.pause(ctx, kind) }) { Text("暂停") }
                               OutlinedButton(onClick = { TimerService.skip(ctx, kind) }) { Text("跳过") }
                               OutlinedButton(onClick = { TimerService.stop(ctx, kind) }) { Text("停止") }
+                          }
+                          if (onAppendLast != null && onAppendTemplate != null && onAppendManual != null) {
+                              Spacer(Modifier.height(6.dp))
+                              Text("追加阶段", style = MaterialTheme.typography.labelSmall)
+                              Spacer(Modifier.height(4.dp))
+                              Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                                  OutlinedButton(onClick = onAppendLast, modifier = Modifier.weight(1f),
+                                      contentPadding = PaddingValues(4.dp)) { Text("📋 上次", fontSize = 11.sp, maxLines = 1) }
+                                  OutlinedButton(onClick = onAppendTemplate, modifier = Modifier.weight(1f),
+                                      contentPadding = PaddingValues(4.dp)) { Text("🔁 模板", fontSize = 11.sp, maxLines = 1) }
+                                  OutlinedButton(onClick = onAppendManual, modifier = Modifier.weight(1f),
+                                      contentPadding = PaddingValues(4.dp)) { Text("✏️ 手动", fontSize = 11.sp, maxLines = 1) }
+                              }
                           }
                           if (status.ringing) {
                               Spacer(Modifier.height(6.dp))
@@ -2374,34 +2430,230 @@ jobs:
               }
           }
 
-          // ============ 表单页（恢复三种添加方式） ============
+          // ============ 表单阶段行（两行布局，修复显示不全） ============
+          @Composable
+          fun FormStageRow(
+              index: Int, stage: Stage,
+              onUpdate: (Stage) -> Unit, onDelete: () -> Unit
+          ) {
+              Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
+                  containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
+                  Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          CompactTextField(stage.name, { onUpdate(stage.copy(name = it)) },
+                              Modifier.weight(1f), placeholder = "阶段名称")
+                          TextButton(onClick = onDelete,
+                              contentPadding = PaddingValues(horizontal = 4.dp),
+                              modifier = Modifier.height(32.dp)) { Text("×", fontSize = 18.sp) }
+                      }
+                      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                          Text("开始", style = MaterialTheme.typography.labelSmall)
+                          FixedTimeField(if (stage.startMin >= 0) formatHm(stage.startMin % 1440) else "00:00", { v ->
+                              parseHm(v)?.let { m ->
+                                  val dayOffset = if (stage.startMin >= 1440) 1440 else 0
+                                  onUpdate(stage.copy(startMin = m + dayOffset))
+                              }
+                          })
+                          // 次日勾选
+                          val isNextDay = stage.startMin >= 1440
+                          SmallChip(isNextDay, true, "次日") {
+                              val base = if (stage.startMin >= 0) stage.startMin % 1440 else 0
+                              onUpdate(stage.copy(startMin = if (isNextDay) base else base + 1440))
+                          }
+                          Text("时长", style = MaterialTheme.typography.labelSmall)
+                          DurationInput(stage.minutes, true, { onUpdate(stage.copy(minutes = it)) })
+                      }
+                  }
+              }
+          }
+
+          // ============ 循环模板弹窗 ============
+          @Composable
+          fun LoopTemplateDialog(
+              initialTemplate: List<Stage>,
+              onDismiss: () -> Unit,
+              onConfirm: (List<Stage>) -> Unit
+          ) {
+              var template by remember { mutableStateOf(initialTemplate.ifEmpty { listOf(Stage("工作", 30), Stage("休息", 5)) }) }
+              var startTime by remember { mutableStateOf("08:00") }
+              var endTime by remember { mutableStateOf("12:00") }
+              var endNextDay by remember { mutableStateOf(false) }
+
+              val sMin = parseHm(startTime) ?: 0
+              val eMin = (parseHm(endTime) ?: 720) + if (endNextDay) 1440 else 0
+              val preview = expandTemplate(template, sMin, if (eMin <= sMin) eMin + 1440 else eMin)
+
+              AlertDialog(
+                  onDismissRequest = onDismiss,
+                  title = { Text("循环模板铺开") },
+                  text = {
+                      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          Text("模板（可临时改）", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                          template.forEachIndexed { i, t ->
+                              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                  CompactTextField(t.name, { v ->
+                                      template = template.toMutableList().also { it[i] = t.copy(name = v) }
+                                  }, Modifier.width(70.dp), placeholder = "名称")
+                                  DurationInput(t.minutes, true, { v ->
+                                      template = template.toMutableList().also { it[i] = t.copy(minutes = v) }
+                                  })
+                                  TextButton(onClick = { if (template.size > 1) template = template - t },
+                                      contentPadding = PaddingValues(0.dp)) { Text("×") }
+                              }
+                          }
+                          TextButton(onClick = { template = template + Stage("新阶段", 5) }) { Text("+ 模板阶段") }
+
+                          HorizontalDivider(Modifier.padding(vertical = 4.dp))
+
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Text("开始", Modifier.width(40.dp), style = MaterialTheme.typography.labelSmall)
+                              FixedTimeField(startTime, { startTime = it })
+                          }
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Text("结束", Modifier.width(40.dp), style = MaterialTheme.typography.labelSmall)
+                              FixedTimeField(endTime, { endTime = it })
+                              Spacer(Modifier.width(4.dp))
+                              SmallChip(endNextDay, true, "次日") { endNextDay = !endNextDay }
+                          }
+                          Text("将铺开 ${preview.size} 个阶段",
+                              style = MaterialTheme.typography.labelSmall,
+                              color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                          if (preview.isNotEmpty()) {
+                              Text("首段：${formatHmCrossDay(preview.first().startMin)} ${preview.first().name} ${preview.first().minutes}分",
+                                  style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                              Text("末段：${formatHmCrossDay(preview.last().startMin)} ${preview.last().name} ${preview.last().minutes}分",
+                                  style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          }
+                      }
+                  },
+                  confirmButton = {
+                      TextButton(onClick = {
+                          if (preview.isNotEmpty()) onConfirm(preview)
+                      }) { Text("确定") }
+                  },
+                  dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+              )
+          }
+
+          // ============ 手动追加弹窗 ============
+          @Composable
+          fun ManualAppendDialog(
+              onDismiss: () -> Unit,
+              onConfirm: (Stage) -> Unit
+          ) {
+              var name by remember { mutableStateOf("") }
+              var startTime by remember { mutableStateOf("00:00") }
+              var isNextDay by remember { mutableStateOf(false) }
+              var minutes by remember { mutableStateOf(10) }
+              AlertDialog(
+                  onDismissRequest = onDismiss,
+                  title = { Text("手动追加阶段") },
+                  text = {
+                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Text("名称", Modifier.width(44.dp))
+                              CompactTextField(name, { name = it }, Modifier.weight(1f), placeholder = "阶段名")
+                          }
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Text("开始", Modifier.width(44.dp))
+                              FixedTimeField(startTime, { startTime = it })
+                              Spacer(Modifier.width(4.dp))
+                              SmallChip(isNextDay, true, "次日") { isNextDay = !isNextDay }
+                          }
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Text("时长", Modifier.width(44.dp))
+                              DurationInput(minutes, true, { minutes = it })
+                          }
+                      }
+                  },
+                  confirmButton = {
+                      TextButton(onClick = {
+                          val m = parseHm(startTime) ?: 0
+                          val sm = m + if (isNextDay) 1440 else 0
+                          if (name.isNotBlank()) {
+                              onConfirm(Stage(name.trim(), minutes, sm))
+                          }
+                      }) { Text("追加") }
+                  },
+                  dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+              )
+          }
+
+          // ============ 冲突处理弹窗 ============
+          @Composable
+          fun ConflictDialog(
+              conflicts: List<String>,
+              onSkip: () -> Unit,
+              onOverride: () -> Unit,
+              onCancel: () -> Unit
+          ) {
+              AlertDialog(
+                  onDismissRequest = onCancel,
+                  title = { Text("阶段冲突") },
+                  text = {
+                      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                          Text("以下阶段与现有阶段时间重复：")
+                          conflicts.forEach { Text("  ${it}", style = MaterialTheme.typography.bodySmall) }
+                          Spacer(Modifier.height(6.dp))
+                          Text("请选择处理方式：", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                          Text("· 跳过冲突：保留旧的，只追加不冲突的",
+                              style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          Text("· 覆盖旧的：用新的替换旧的（若当前阶段被替换会停止计时）",
+                              style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      }
+                  },
+                  confirmButton = { TextButton(onClick = onOverride) { Text("覆盖旧的") } },
+                  dismissButton = {
+                      Row {
+                          TextButton(onClick = onSkip) { Text("跳过冲突") }
+                          TextButton(onClick = onCancel) { Text("取消") }
+                      }
+                  }
+              )
+          }
+
+          // ============ 表单页 ============
           @Composable
           fun FormPage() {
               val ctx = LocalContext.current
               val slots by TimerService.state.collectAsState()
               var stages by remember { mutableStateOf(Store.loadStages(ctx)) }
               var scheduleEnabled by remember { mutableStateOf(Store.loadScheduleEnabled(ctx)) }
-              val appendResult by TimerService.appendResult.collectAsState()
-              LaunchedEffect(appendResult) {
-                  if (appendResult != null) {
-                      TimerService.clearAppendResult()
-                  }
-              }
+              var showTemplateDialog by remember { mutableStateOf(false) }
+              var showManualDialog by remember { mutableStateOf(false) }
+              var pendingConflict by remember { mutableStateOf<PendingAppend?>(null) }
 
-              // 点"开始"或开启"每天自动"时，保存完整表单快照 + 纯时长模板
               fun commitForm() {
                   Store.saveLastStartStages(ctx, stages)
-                  Store.saveLastTemplate(ctx, stages.map { Stage(it.name, it.minutes) })
+              }
+
+              // 处理追加：无冲突直接调 TimerService.append；有冲突弹窗
+              fun tryAppend(newList: List<Stage>) {
+                  val existingKeys = stages.map { it.key() }.toSet()
+                  val conflicts = newList.filter { it.key() in existingKeys }
+                  if (conflicts.isEmpty()) {
+                      TimerService.append(ctx, 2, newList, false)
+                  } else {
+                      pendingConflict = PendingAppend(newList, conflicts.map { it.key() })
+                  }
               }
 
               LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
                   verticalArrangement = Arrangement.spacedBy(8.dp)) {
                   item { PermissionsCheck() }
                   item {
-                      SlotCard(2, "表单模式", slots[2]) { kind, _ ->
-                          commitForm()
-                          TimerService.start(ctx, kind, stages, false)
-                      }
+                      SlotCard(2, "表单模式", slots[2],
+                          onStart = { kind, _ ->
+                              commitForm()
+                              TimerService.start(ctx, kind, stages, false)
+                          },
+                          onAppendLast = {
+                              val l = Store.loadLastStartStages(ctx)
+                              if (l.isNotEmpty()) tryAppend(l)
+                          },
+                          onAppendTemplate = { showTemplateDialog = true },
+                          onAppendManual = { showManualDialog = true }
+                      )
                   }
                   item {
                       Card(Modifier.fillMaxWidth()) {
@@ -2425,7 +2677,7 @@ jobs:
                   item {
                       Card(Modifier.fillMaxWidth()) {
                           Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                              Text("添加方式", style = MaterialTheme.typography.titleSmall)
+                              Text("添加方式（替换整个编辑区）", style = MaterialTheme.typography.titleSmall)
                               Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                   OutlinedButton(
                                       onClick = {
@@ -2436,13 +2688,10 @@ jobs:
                                       contentPadding = PaddingValues(4.dp)
                                   ) { Text("📋 上次表单", fontSize = 11.sp, maxLines = 1) }
                                   OutlinedButton(
-                                      onClick = {
-                                          val l = Store.loadLastTemplate(ctx)
-                                          if (l.isNotEmpty()) stages = l.map { it.copy(startMin = -1) }
-                                      },
+                                      onClick = { showTemplateDialog = true },
                                       modifier = Modifier.weight(1f),
                                       contentPadding = PaddingValues(4.dp)
-                                  ) { Text("📄 上次模板", fontSize = 11.sp, maxLines = 1) }
+                                  ) { Text("🔁 循环模板", fontSize = 11.sp, maxLines = 1) }
                                   OutlinedButton(
                                       onClick = {
                                           val now = LocalTime.now()
@@ -2454,50 +2703,84 @@ jobs:
                                       contentPadding = PaddingValues(4.dp)
                                   ) { Text("✏️ 手动添加", fontSize = 11.sp, maxLines = 1) }
                               }
-                              Text("「上次表单」= 上次点开始时的完整表单（含时间）｜「上次模板」= 上次点开始时的纯时长版本（无时间）",
+                              Text("· 上次表单：替换为上次点开始时的完整表单｜· 循环模板：从循环模式模板铺开｜· 手动添加：在末尾加一行",
                                   style = MaterialTheme.typography.bodySmall,
                                   color = MaterialTheme.colorScheme.onSurfaceVariant)
                           }
                       }
                   }
+                  // ============ 表单阶段编辑区 ============
                   item {
-                      Card(Modifier.fillMaxWidth()) {
-                          Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                              Text("表单阶段", style = MaterialTheme.typography.titleSmall)
-                              stages.forEachIndexed { i, s ->
-                                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                      CompactTextField(s.name, { v ->
-                                          stages = stages.toMutableList().also { it[i] = s.copy(name = v) }
-                                          Store.saveStages(ctx, stages)
-                                      }, Modifier.width(70.dp), placeholder = "名称")
-                                      FixedTimeField(if (s.startMin >= 0) formatHm(s.startMin) else "00:00", { v ->
-                                          parseHm(v)?.let { m ->
-                                              stages = stages.toMutableList().also { it[i] = s.copy(startMin = m) }
-                                              Store.saveStages(ctx, stages)
-                                          }
-                                      })
-                                      DurationInput(s.minutes, true, { v ->
-                                          stages = stages.toMutableList().also { it[i] = s.copy(minutes = v) }
-                                          Store.saveStages(ctx, stages)
-                                      })
-                                      TextButton(onClick = {
-                                          stages = stages - s
-                                          Store.saveStages(ctx, stages)
-                                      }) { Text("×") }
-                                  }
-                              }
-                              OutlinedButton(onClick = {
-                                  val now = LocalTime.now()
-                                  val m = now.hour * 60 + now.minute
-                                  stages = stages + Stage("新阶段", 10, m)
-                                  Store.saveStages(ctx, stages)
-                              }, modifier = Modifier.fillMaxWidth()) { Text("+ 添加阶段") }
+                      Text("表单阶段（每行两行显示，支持跨天）", style = MaterialTheme.typography.titleSmall)
+                  }
+                  items(stages.size, key = { i -> "${i}_${stages[i].name}_${stages[i].startMin}" }) { i ->
+                      FormStageRow(i, stages[i],
+                          onUpdate = { updated ->
+                              stages = stages.toMutableList().also { it[i] = updated }
+                              Store.saveStages(ctx, stages)
+                          },
+                          onDelete = {
+                              stages = stages.toMutableList().also { it.removeAt(i) }
+                              Store.saveStages(ctx, stages)
                           }
-                      }
+                      )
+                  }
+                  item {
+                      OutlinedButton(onClick = {
+                          val now = LocalTime.now()
+                          val m = now.hour * 60 + now.minute
+                          stages = stages + Stage("新阶段", 10, m)
+                          Store.saveStages(ctx, stages)
+                      }, modifier = Modifier.fillMaxWidth()) { Text("+ 添加阶段") }
                   }
                   item { ReminderSettings(2) }
               }
+
+              // 循环模板弹窗
+              if (showTemplateDialog) {
+                  LoopTemplateDialog(
+                      initialTemplate = Store.loadLoopStages(ctx),
+                      onDismiss = { showTemplateDialog = false },
+                      onConfirm = { expanded ->
+                          stages = expanded
+                          Store.saveStages(ctx, stages)
+                          showTemplateDialog = false
+                      }
+                  )
+              }
+
+              // 手动追加弹窗
+              if (showManualDialog) {
+                  ManualAppendDialog(
+                      onDismiss = { showManualDialog = false },
+                      onConfirm = { stage ->
+                          stages = stages + stage
+                          Store.saveStages(ctx, stages)
+                          showManualDialog = false
+                      }
+                  )
+              }
+
+              // 冲突弹窗
+              pendingConflict?.let { pc ->
+                  ConflictDialog(
+                      conflicts = pc.conflicts,
+                      onSkip = {
+                          val existingKeys = stages.map { it.key() }.toSet()
+                          val filtered = pc.newList.filter { it.key() !in existingKeys }
+                          if (filtered.isNotEmpty()) TimerService.append(ctx, 2, filtered, false)
+                          pendingConflict = null
+                      },
+                      onOverride = {
+                          TimerService.append(ctx, 2, pc.newList, true)
+                          pendingConflict = null
+                      },
+                      onCancel = { pendingConflict = null }
+                  )
+              }
           }
+
+          data class PendingAppend(val newList: List<Stage>, val conflicts: List<String>)
 
           // ============ 待办 Tab ============
           @Composable
@@ -2925,5 +3208,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: LoopTimer-v10.1-debug
+          name: LoopTimer-v10.2-debug
           path: app/build/outputs/apk/debug/*.apk
