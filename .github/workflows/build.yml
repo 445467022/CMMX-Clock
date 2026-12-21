@@ -57,8 +57,8 @@ jobs:
                   applicationId = "com.example.looptimer"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 30
-                  versionName = "10.0"
+                  versionCode = 31
+                  versionName = "10.1"
               }
               buildTypes { release { isMinifyEnabled = false } }
               compileOptions {
@@ -156,31 +156,17 @@ jobs:
               val remindRingDuration: Int = 30
           )
 
-          // 固定间隔提醒：例如 "每 14 天 10:00 晾被子"
           data class IntervalReminder(
-              val id: Long,
-              val title: String,
-              val symbol: String,          // 0-2 字符：emoji 或汉字
-              val startDate: String,       // "YYYY-MM-DD"
-              val intervalValue: Int,      // 间隔数值
-              val intervalUnit: String,    // DAY / WEEK / MONTH / YEAR
-              val times: List<String>,     // ["10:00", "18:00"]
-              val endDate: String,         // "" 表示永久
-              val enabled: Boolean = true,
-              val soundEnabled: Boolean = true,
-              val vibrateEnabled: Boolean = true,
-              val notifyEnabled: Boolean = true,
-              val ringtoneType: Int = 0,
-              val ringDuration: Int = 30
+              val id: Long, val title: String, val symbol: String,
+              val startDate: String, val intervalValue: Int, val intervalUnit: String,
+              val times: List<String>, val endDate: String, val enabled: Boolean = true,
+              val soundEnabled: Boolean = true, val vibrateEnabled: Boolean = true,
+              val notifyEnabled: Boolean = true, val ringtoneType: Int = 0, val ringDuration: Int = 30
           )
 
-          // 固定事件：例如 "3 号晾了衣服"，用颜色标记
           data class DayEvent(
-              val id: Long,
-              val date: String,            // "YYYY-MM-DD"
-              val title: String,
-              val colorIndex: Int,         // 0-5
-              val note: String = ""
+              val id: Long, val date: String, val title: String,
+              val colorIndex: Int, val note: String = ""
           )
 
           object Store {
@@ -205,6 +191,25 @@ jobs:
                   } catch (e: Exception) {}
               }
 
+              // ============ 「上次表单」：上次点"开始"时的完整表单快照 ============
+              fun loadLastStartStages(c: Context): List<Stage> {
+                  val raw = sp(c).getString("last_start_stages", null) ?: return emptyList()
+                  return try {
+                      val a = JSONArray(raw)
+                      List(a.length()) { i ->
+                          val o = a.getJSONObject(i)
+                          Stage(o.optString("name", "阶段"), o.optInt("minutes", 5).coerceIn(1, 999), o.optInt("startMin", -1))
+                      }
+                  } catch (e: Exception) { emptyList() }
+              }
+              fun saveLastStartStages(c: Context, l: List<Stage>) {
+                  try {
+                      val a = JSONArray()
+                      l.forEach { a.put(JSONObject().put("name", it.name).put("minutes", it.minutes).put("startMin", it.startMin)) }
+                      sp(c).edit().putString("last_start_stages", a.toString()).apply()
+                  } catch (e: Exception) {}
+              }
+
               fun loadLoopStages(c: Context): List<Stage> {
                   val raw = sp(c).getString("loop_stages", null) ?: return defaultLoopStages()
                   return try {
@@ -225,6 +230,7 @@ jobs:
               }
               private fun defaultLoopStages() = listOf(Stage("工作", 30), Stage("休息", 5))
 
+              // ============ 「上次模板」：上次点"开始"时的纯时长模板（不含时间） ============
               fun loadLastTemplate(c: Context): List<Stage> {
                   val raw = sp(c).getString("last_template", null) ?: return emptyList()
                   return try {
@@ -299,7 +305,6 @@ jobs:
                   } catch (e: Exception) {}
               }
 
-              // ---------- 固定间隔提醒 ----------
               fun loadIntervalReminders(c: Context): List<IntervalReminder> {
                   val raw = sp(c).getString("interval_reminders", null) ?: return emptyList()
                   return try {
@@ -348,7 +353,6 @@ jobs:
                   } catch (e: Exception) {}
               }
 
-              // ---------- 固定事件 ----------
               fun loadDayEvents(c: Context): List<DayEvent> {
                   val raw = sp(c).getString("day_events", null) ?: return emptyList()
                   return try {
@@ -582,17 +586,13 @@ jobs:
           import androidx.core.app.NotificationManagerCompat
           import androidx.core.content.ContextCompat
 
-          // 公共响铃逻辑：待办提醒 / 固定间隔提醒 共用
           object ReminderHelper {
               private const val CHANNEL = "reminder_channel_v2"
 
               fun fire(
-                  receiver: BroadcastReceiver?,
-                  ctx: Context,
-                  title: String,
+                  receiver: BroadcastReceiver?, ctx: Context, title: String,
                   sound: Boolean, vibrate: Boolean, notify: Boolean,
-                  ringtoneType: Int, ringDuration: Int,
-                  notifId: Int
+                  ringtoneType: Int, ringDuration: Int, notifId: Int
               ) {
                   try {
                       val mgr = ctx.getSystemService(NotificationManager::class.java)
@@ -627,7 +627,7 @@ jobs:
                               NotificationManagerCompat.from(ctx).notify(notifId, n)
                           }
                       }
-                      var pending = receiver?.goAsync()
+                      val pending = receiver?.goAsync()
                       var mp: MediaPlayer? = null
                       if (sound) {
                           try {
@@ -641,9 +641,7 @@ jobs:
                                           .setUsage(if (ringtoneType == 1) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
                                           .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
                                       setDataSource(ctx, uri)
-                                      isLooping = false
-                                      prepare()
-                                      start()
+                                      isLooping = false; prepare(); start()
                                   }
                               }
                           } catch (e: Throwable) {}
@@ -660,11 +658,9 @@ jobs:
                               }
                           } catch (e: Throwable) {}
                       }
-                      // 30 秒后清理（如果声还在播）
                       Handler(Looper.getMainLooper()).postDelayed({
                           try { mp?.stop(); mp?.release() } catch (e: Throwable) {}
                           try { pending?.finish() } catch (e: Throwable) {}
-                          pending = null
                       }, (if (ringDuration <= 0) 30 else ringDuration.coerceAtMost(30)) * 1000L)
                   } catch (e: Throwable) {}
               }
@@ -736,7 +732,6 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
-              // 修改列表后：先取消旧列表的，再调度新列表
               fun sync(ctx: Context, oldList: List<IntervalReminder>, newList: List<IntervalReminder>) {
                   val newEnabledIds = newList.filter { it.enabled }.map { it.id }.toSet()
                   oldList.forEach { if (it.id !in newEnabledIds) cancel(ctx, it.id) }
@@ -746,15 +741,12 @@ jobs:
                   Store.loadIntervalReminders(ctx).forEach { if (it.enabled) scheduleNext(ctx, it) }
               }
 
-              // 计算下一个触发时间（严格大于 from）
               fun nextTrigger(reminder: IntervalReminder, from: LocalDateTime): LocalDateTime? {
                   val start = try { LocalDate.parse(reminder.startDate) } catch (e: Exception) { return null }
                   val end = if (reminder.endDate.isNotBlank())
-                      try { LocalDate.parse(reminder.endDate) } catch (e: Exception) { null }
-                      else null
+                      try { LocalDate.parse(reminder.endDate) } catch (e: Exception) { null } else null
                   val times = reminder.times.mapNotNull { parseHm(it) }.sorted()
                   if (times.isEmpty()) return null
-
                   var current = start
                   var guard = 0
                   while (guard++ < 10000) {
@@ -776,13 +768,11 @@ jobs:
                   return null
               }
 
-              // 判断某一天是否是这条提醒的触发日（用于日历显示）
               fun isTriggerDate(reminder: IntervalReminder, date: LocalDate): Boolean {
                   if (!reminder.enabled) return false
                   val start = try { LocalDate.parse(reminder.startDate) } catch (e: Exception) { return false }
                   val end = if (reminder.endDate.isNotBlank())
-                      try { LocalDate.parse(reminder.endDate) } catch (e: Exception) { null }
-                      else null
+                      try { LocalDate.parse(reminder.endDate) } catch (e: Exception) { null } else null
                   if (end != null && date > end) return false
                   if (date < start) return false
                   return when (reminder.intervalUnit) {
@@ -817,8 +807,7 @@ jobs:
                       val id = intent.getLongExtra("reminder_id", -1L)
                       val reminder = Store.loadIntervalReminders(ctx).find { it.id == id } ?: return
                       ReminderHelper.fire(
-                          this, ctx,
-                          "⏰ ${reminder.title}",
+                          this, ctx, "⏰ ${reminder.title}",
                           reminder.soundEnabled, reminder.vibrateEnabled, reminder.notifyEnabled,
                           reminder.ringtoneType, reminder.ringDuration,
                           (id % 100000).toInt() + 20000
@@ -1048,7 +1037,6 @@ jobs:
                               if (Store.loadScheduleEnabled(ctx)) {
                                   val stages = Store.loadStages(ctx)
                                   if (stages.isNotEmpty()) {
-                                      // 关键修复：announce=true → 第一阶段开始响铃提醒
                                       TimerService.start(ctx, 2, stages, false, announce = true)
                                   }
                               }
@@ -1056,7 +1044,6 @@ jobs:
                           }
                           Intent.ACTION_BOOT_COMPLETED -> {
                               if (Store.loadScheduleEnabled(ctx)) scheduleNext(ctx)
-                              // 重启后重新调度所有固定间隔提醒
                               try { IntervalScheduler.scheduleAll(ctx) } catch (e: Throwable) {}
                           }
                       }
@@ -1435,7 +1422,6 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
-              // 启动新会话（announce=true 时，表单模式第一阶段响铃）
               private fun startNewSession(kind: Int, announce: Boolean = false) {
                   try {
                       val slot = slots[kind] ?: return
@@ -1667,7 +1653,6 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
-              // 200ms tick（UI 更平滑）；通知 1s 刷新一次
               private fun startTickerFor(slot: Slot) {
                   try {
                       stopTicker(slot.kind)
@@ -1997,14 +1982,11 @@ jobs:
           import androidx.compose.foundation.lazy.grid.GridCells
           import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
           import androidx.compose.foundation.lazy.items
-          import androidx.compose.foundation.lazy.itemsIndexed
           import androidx.compose.foundation.rememberScrollState
           import androidx.compose.foundation.shape.RoundedCornerShape
           import androidx.compose.foundation.text.BasicTextField
           import androidx.compose.foundation.text.KeyboardOptions
           import androidx.compose.foundation.verticalScroll
-          import androidx.compose.material.icons.Icons
-          import androidx.compose.material.icons.filled.Delete
           import androidx.compose.material3.*
           import androidx.compose.runtime.*
           import androidx.compose.ui.Alignment
@@ -2019,12 +2001,9 @@ jobs:
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
           import java.time.LocalDate
-          import java.time.LocalDateTime
           import java.time.LocalTime
           import java.time.YearMonth
-          import java.time.ZoneId
 
-          // 6 种预设事件色
           val EventColors = listOf(
               Color(0xFFE57373), Color(0xFFFFB74D), Color(0xFFFFF176),
               Color(0xFF81C784), Color(0xFF64B5F6), Color(0xFFBA68C8)
@@ -2068,7 +2047,6 @@ jobs:
               }
           }
 
-          // ============ 通用 UI ============
           @Composable
           fun CompactTextField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
                                placeholder: String = "", keyboardType: KeyboardType = KeyboardType.Text,
@@ -2149,6 +2127,7 @@ jobs:
               }
           }
 
+          // 关键修复：onClick 必须是最后一个参数，否则尾随 lambda 会被当成 modifier
           @Composable
           fun SmallChip(selected: Boolean, enabled: Boolean, text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
               val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
@@ -2161,7 +2140,6 @@ jobs:
               ) { Text(text, color = if (enabled) fg else fg.copy(alpha = 0.4f), fontSize = 11.sp, maxLines = 1, softWrap = false) }
           }
 
-          // ============ 权限检查（强制引导） ============
           @Composable
           fun PermissionsCheck() {
               val ctx = LocalContext.current
@@ -2243,7 +2221,6 @@ jobs:
               }
           }
 
-          // ============ 计时 Tab ============
           @Composable
           fun TimerTab() {
               var subTab by remember { mutableIntStateOf(0) }
@@ -2397,6 +2374,7 @@ jobs:
               }
           }
 
+          // ============ 表单页（恢复三种添加方式） ============
           @Composable
           fun FormPage() {
               val ctx = LocalContext.current
@@ -2409,12 +2387,22 @@ jobs:
                       TimerService.clearAppendResult()
                   }
               }
+
+              // 点"开始"或开启"每天自动"时，保存完整表单快照 + 纯时长模板
+              fun commitForm() {
+                  Store.saveLastStartStages(ctx, stages)
+                  Store.saveLastTemplate(ctx, stages.map { Stage(it.name, it.minutes) })
+              }
+
               LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
                   verticalArrangement = Arrangement.spacedBy(8.dp)) {
                   item { PermissionsCheck() }
-                  item { SlotCard(2, "表单模式", slots[2]) { kind, _ ->
-                      TimerService.start(ctx, kind, stages, false)
-                  } }
+                  item {
+                      SlotCard(2, "表单模式", slots[2]) { kind, _ ->
+                          commitForm()
+                          TimerService.start(ctx, kind, stages, false)
+                      }
+                  }
                   item {
                       Card(Modifier.fillMaxWidth()) {
                           Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2425,8 +2413,50 @@ jobs:
                               Switch(scheduleEnabled, {
                                   scheduleEnabled = it
                                   Store.saveScheduleEnabled(ctx, it)
-                                  if (it) ScheduleReceiver.scheduleNext(ctx) else ScheduleReceiver.cancel(ctx)
+                                  if (it) {
+                                      commitForm()
+                                      ScheduleReceiver.scheduleNext(ctx)
+                                  } else ScheduleReceiver.cancel(ctx)
                               })
+                          }
+                      }
+                  }
+                  // ============ 三种添加方式 ============
+                  item {
+                      Card(Modifier.fillMaxWidth()) {
+                          Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                              Text("添加方式", style = MaterialTheme.typography.titleSmall)
+                              Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                  OutlinedButton(
+                                      onClick = {
+                                          val l = Store.loadLastStartStages(ctx)
+                                          if (l.isNotEmpty()) stages = l
+                                      },
+                                      modifier = Modifier.weight(1f),
+                                      contentPadding = PaddingValues(4.dp)
+                                  ) { Text("📋 上次表单", fontSize = 11.sp, maxLines = 1) }
+                                  OutlinedButton(
+                                      onClick = {
+                                          val l = Store.loadLastTemplate(ctx)
+                                          if (l.isNotEmpty()) stages = l.map { it.copy(startMin = -1) }
+                                      },
+                                      modifier = Modifier.weight(1f),
+                                      contentPadding = PaddingValues(4.dp)
+                                  ) { Text("📄 上次模板", fontSize = 11.sp, maxLines = 1) }
+                                  OutlinedButton(
+                                      onClick = {
+                                          val now = LocalTime.now()
+                                          val m = now.hour * 60 + now.minute
+                                          stages = stages + Stage("新阶段", 10, m)
+                                          Store.saveStages(ctx, stages)
+                                      },
+                                      modifier = Modifier.weight(1f),
+                                      contentPadding = PaddingValues(4.dp)
+                                  ) { Text("✏️ 手动添加", fontSize = 11.sp, maxLines = 1) }
+                              }
+                              Text("「上次表单」= 上次点开始时的完整表单（含时间）｜「上次模板」= 上次点开始时的纯时长版本（无时间）",
+                                  style = MaterialTheme.typography.bodySmall,
+                                  color = MaterialTheme.colorScheme.onSurfaceVariant)
                           }
                       }
                   }
@@ -2436,12 +2466,24 @@ jobs:
                               Text("表单阶段", style = MaterialTheme.typography.titleSmall)
                               stages.forEachIndexed { i, s ->
                                   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                      CompactTextField(s.name, { v -> stages = stages.toMutableList().also { it[i] = s.copy(name = v) }; Store.saveStages(ctx, stages) }, Modifier.width(70.dp), placeholder = "名称")
+                                      CompactTextField(s.name, { v ->
+                                          stages = stages.toMutableList().also { it[i] = s.copy(name = v) }
+                                          Store.saveStages(ctx, stages)
+                                      }, Modifier.width(70.dp), placeholder = "名称")
                                       FixedTimeField(if (s.startMin >= 0) formatHm(s.startMin) else "00:00", { v ->
-                                          parseHm(v)?.let { m -> stages = stages.toMutableList().also { it[i] = s.copy(startMin = m) }; Store.saveStages(ctx, stages) }
+                                          parseHm(v)?.let { m ->
+                                              stages = stages.toMutableList().also { it[i] = s.copy(startMin = m) }
+                                              Store.saveStages(ctx, stages)
+                                          }
                                       })
-                                      DurationInput(s.minutes, true, { v -> stages = stages.toMutableList().also { it[i] = s.copy(minutes = v) }; Store.saveStages(ctx, stages) })
-                                      TextButton(onClick = { stages = stages - s; Store.saveStages(ctx, stages) }) { Text("×") }
+                                      DurationInput(s.minutes, true, { v ->
+                                          stages = stages.toMutableList().also { it[i] = s.copy(minutes = v) }
+                                          Store.saveStages(ctx, stages)
+                                      })
+                                      TextButton(onClick = {
+                                          stages = stages - s
+                                          Store.saveStages(ctx, stages)
+                                      }) { Text("×") }
                                   }
                               }
                               OutlinedButton(onClick = {
@@ -2617,13 +2659,11 @@ jobs:
                       .padding(2.dp),
                   horizontalAlignment = Alignment.CenterHorizontally
               ) {
-                  // 顶部：日期 + 农历
                   Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                       Text(date.dayOfMonth.toString(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                       Spacer(Modifier.width(2.dp))
                       Text(Lunar.dayShortLabel(date), fontSize = 8.sp, color = MaterialTheme.colorScheme.primary)
                   }
-                  // 中间：提醒符号（优先显示，最多 2 个）
                   if (dayReminders.isNotEmpty()) {
                       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                           dayReminders.take(2).forEach { r ->
@@ -2635,7 +2675,6 @@ jobs:
                       }
                   }
                   Spacer(Modifier.weight(1f))
-                  // 底部：事件色条（最多 3 个）
                   if (dayEvents.isNotEmpty()) {
                       Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                           dayEvents.take(3).forEach { e ->
@@ -2649,7 +2688,6 @@ jobs:
               }
           }
 
-          // ============ 固定间隔提醒管理 ============
           @Composable
           fun IntervalReminderManagePage(list: List<IntervalReminder>, onListChange: (List<IntervalReminder>) -> Unit, onBack: () -> Unit) {
               var editing by remember { mutableStateOf<IntervalReminder?>(null) }
@@ -2784,7 +2822,6 @@ jobs:
               )
           }
 
-          // ============ 固定事件管理 ============
           @Composable
           fun DayEventManagePage(list: List<DayEvent>, onListChange: (List<DayEvent>) -> Unit, onBack: () -> Unit) {
               var editing by remember { mutableStateOf<DayEvent?>(null) }
@@ -2888,5 +2925,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: LoopTimer-v10.0-debug
+          name: LoopTimer-v10.1-debug
           path: app/build/outputs/apk/debug/*.apk
