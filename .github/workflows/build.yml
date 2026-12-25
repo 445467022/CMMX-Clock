@@ -21,6 +21,7 @@ jobs:
         run: |
           mkdir -p app/src/main/java/com/example/looptimer
           mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/layout
 
           cat > gradle.properties <<'GF_EOF'
           android.useAndroidX=true
@@ -57,8 +58,8 @@ jobs:
                   applicationId = "com.example.looptimer"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 42
-                  versionName = "11.2"
+                  versionCode = 43
+                  versionName = "11.3"
               }
               buildTypes { release { isMinifyEnabled = false } }
               compileOptions {
@@ -100,6 +101,8 @@ jobs:
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
               <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
               <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+              <uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" />
               <application android:name=".LoopApp" android:allowBackup="true" android:icon="@android:drawable/sym_def_app_icon" android:label="循环提醒" android:supportsRtl="true" android:theme="@style/Theme.LoopTimer">
                   <activity android:name=".MainActivity" android:exported="true" android:label="循环提醒">
                       <intent-filter>
@@ -116,6 +119,13 @@ jobs:
                   </service>
                   <service android:name=".TimerService" android:exported="false" android:foregroundServiceType="specialUse">
                       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Interval timer" />
+                  </service>
+                  <service android:name=".AlarmNotificationListener" android:exported="false"
+                      android:label="循环提醒通知监听"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
                   </service>
                   <receiver android:name=".TodoReceiver" android:exported="false" />
                   <receiver android:name=".StageAlarmReceiver" android:exported="false" />
@@ -135,6 +145,52 @@ jobs:
               <style name="Theme.LoopTimer" parent="android:Theme.Material.Light.NoActionBar" />
           </resources>
           TH_EOF
+
+          cat > app/src/main/res/layout/notification_ring.xml <<'NR_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="horizontal"
+              android:gravity="center_vertical"
+              android:padding="8dp">
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_weight="1"
+                  android:orientation="vertical">
+                  <TextView
+                      android:id="@+id/nf_title"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:textColor="#FFFFFF"
+                      android:textSize="14sp"
+                      android:textStyle="bold"
+                      android:maxLines="1"
+                      android:ellipsize="end" />
+                  <TextView
+                      android:id="@+id/nf_text"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:textColor="#DDDDDD"
+                      android:textSize="12sp"
+                      android:maxLines="1"
+                      android:ellipsize="end" />
+              </LinearLayout>
+              <TextView
+                  android:id="@+id/nf_close"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="关闭铃声"
+                  android:textColor="#FFFFFF"
+                  android:textSize="13sp"
+                  android:paddingLeft="14dp"
+                  android:paddingRight="14dp"
+                  android:paddingTop="8dp"
+                  android:paddingBottom="8dp"
+                  android:background="#D32F2F" />
+          </LinearLayout>
+          NR_EOF
 
           cat > app/src/main/java/com/example/looptimer/RingState.kt <<'RS_EOF'
           package com.example.looptimer
@@ -173,6 +229,42 @@ jobs:
           }
           LA_EOF
 
+          cat > app/src/main/java/com/example/looptimer/AlarmNotificationListener.kt <<'ANL_EOF'
+          package com.example.looptimer
+
+          import android.app.Notification
+          import android.content.Intent
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+
+          // 通知监听服务：监听所有通知，检测到我们的响铃通知立即拉起 RingActivity
+          // 这个服务有后台启动 Activity 的更高豁免权限
+          class AlarmNotificationListener : NotificationListenerService() {
+              override fun onNotificationPosted(sbn: StatusBarNotification?) {
+                  try {
+                      val n = sbn?.notification ?: return
+                      val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+                      val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+                      // 检测我们的通知：标题以 ⏰ 开头，或者包含"循环提醒"
+                      val isOur = title.startsWith("⏰") ||
+                          (title.contains("循环提醒") && text.contains("提醒"))
+                      if (isOur && !RingState.visible) {
+                          try {
+                              startActivity(Intent(this, RingActivity::class.java).apply {
+                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                      or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                      or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                      or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                              })
+                          } catch (e: Throwable) {}
+                      }
+                  } catch (e: Throwable) {}
+              }
+
+              override fun onNotificationRemoved(sbn: StatusBarNotification?) {}
+          }
+          ANL_EOF
+
           cat > app/src/main/java/com/example/looptimer/Store.kt <<'ST_EOF'
           package com.example.looptimer
 
@@ -181,7 +273,9 @@ jobs:
           import org.json.JSONObject
 
           data class Stage(val name: String, val minutes: Int, val startMin: Int = -1) {
-              fun key(): String = if (startMin >= 0) "${startMin}|${minutes}" else ""
+              // 唯一键：startMin + minutes + name（三元组）
+              fun key(): String = if (startMin >= 0) "${startMin}|${minutes}|${name}" else "noTime|${minutes}|${name}"
+              fun timeKey(): String = if (startMin >= 0) "${startMin}|${minutes}" else ""
           }
 
           data class Todo(
@@ -1103,6 +1197,7 @@ jobs:
           import android.os.Vibrator
           import android.os.VibratorManager
           import android.provider.Settings
+          import android.widget.RemoteViews
           import androidx.core.app.NotificationCompat
           import androidx.core.app.NotificationManagerCompat
           import androidx.core.content.ContextCompat
@@ -1746,26 +1841,41 @@ jobs:
                   } catch (e: Throwable) {}
               }
 
+              // 用 RemoteViews 自定义通知：标题+文本在左，关闭按钮在右
               private fun showRingNotification(kind: Int) {
                   try {
                       val slot = slots[kind] ?: return
                       val current = slot.stages.getOrNull(slot.index)
                       val next = if (slot.waiting) slot.stages.getOrNull(slot.pendingIndex)
                                  else slot.stages.getOrNull(slot.index + 1) ?: if (slot.loop) slot.stages.firstOrNull() else null
-                      val stopPi = PendingIntent.getService(this, 202 + kind, Intent(this, TimerService::class.java).setAction(A_STOP_RING), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      val stopPi = PendingIntent.getService(this, 202 + kind,
+                          Intent(this, TimerService::class.java).setAction(A_STOP_RING),
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                       val ringIntent = Intent(this, RingActivity::class.java).apply {
                           flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                       }
-                      val ringPi = PendingIntent.getActivity(this, 400 + kind, ringIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      val ringPi = PendingIntent.getActivity(this, 400 + kind, ringIntent,
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+                      val rv = RemoteViews(packageName, R.layout.notification_ring)
+                      rv.setTextViewText(R.id.nf_title, "⏰ ${current?.name ?: "阶段"} 结束")
+                      rv.setTextViewText(R.id.nf_text, "下一阶段：${next?.name ?: "结束"}")
+                      rv.setOnClickPendingIntent(R.id.nf_close, stopPi)
+
                       val n = NotificationCompat.Builder(this, RING_CH)
                           .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                           .setContentTitle("⏰ ${current?.name ?: "阶段"} 结束")
                           .setContentText("下一阶段：${next?.name ?: "结束"}")
                           .setContentIntent(ringPi)
                           .setFullScreenIntent(ringPi, true)
-                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setCategory(NotificationCompat.CATEGORY_ALARM)
-                          .setAutoCancel(false).addAction(android.R.drawable.ic_media_pause, "关闭铃声", stopPi)
-                          .setPriority(NotificationCompat.PRIORITY_MAX).setSilent(true).setOngoing(true).build()
+                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                          .setCategory(NotificationCompat.CATEGORY_ALARM)
+                          .setAutoCancel(true)
+                          .setPriority(NotificationCompat.PRIORITY_MAX)
+                          .setSilent(true)
+                          .setOngoing(true)
+                          .setCustomContentView(rv)
+                          .build()
                       ringNotifIdCounter++
                       currentRingNotifId = RING_ID + (ringNotifIdCounter % 1000)
                       NotificationManagerCompat.from(this).notify(currentRingNotifId, n)
@@ -1784,6 +1894,7 @@ jobs:
                       mgr?.createNotificationChannel(NotificationChannel(RING_CH, "响铃提醒", NotificationManager.IMPORTANCE_HIGH).apply {
                           setSound(null, null); enableVibration(false)
                           lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                          setShowBadge(false)
                       })
                   }
               }
@@ -1965,13 +2076,14 @@ jobs:
               Color(0xFFE57373), Color(0xFFFFB74D), Color(0xFFFFF176),
               Color(0xFF81C784), Color(0xFF64B5F6), Color(0xFFBA68C8)
           )
-          val TodoSymbolOptions = listOf("🔔", "📌", "🧺", "💊", "💧", "🍚", "💤", "📚", "🏃", "💰")
+          // 简单字符符号（需求 3.1D + 3.2A）
+          val TodoSymbolOptions = listOf("@", "#", "$", "%", "&", "!", "?", "~", "+", "*")
 
           fun unitLabel(u: String) = when (u) {
               "DAY" -> "天"; "WEEK" -> "周"; "MONTH" -> "月"; "YEAR" -> "年"; else -> u
           }
           fun todoSymbol(t: Todo): String =
-              if (t.remindType == "ONCE") "📌" else t.symbol.ifBlank { "🔔" }
+              if (t.remindType == "ONCE") "·" else t.symbol.ifBlank { "@" }
 
           fun expandTemplate(template: List<Stage>, startMin: Int, endMin: Int): List<Stage> {
               if (template.isEmpty()) return emptyList()
@@ -1986,6 +2098,35 @@ jobs:
                   result.add(Stage(tpl.name, dur, cursor)); cursor += dur; idx++
               }
               return result
+          }
+
+          // 合并去重：三元组 (startMin, minutes, name) 完全相同算重复
+          fun mergeStages(old: List<Stage>, add: List<Stage>): List<Stage> {
+              val map = linkedMapOf<String, Stage>()
+              old.forEach { map[it.key()] = it }
+              add.forEach { map[it.key()] = it }
+              return map.values.sortedBy { if (it.startMin >= 0) it.startMin else Int.MAX_VALUE }
+          }
+
+          // 检查是否有重叠（时间区间）
+          fun hasOverlap(existing: List<Stage>, add: List<Stage>): Boolean {
+              val existingTimed = existing.filter { it.startMin >= 0 }
+              add.forEach { a ->
+                  if (a.startMin >= 0) {
+                      val aEnd = a.startMin + a.minutes
+                      existingTimed.forEach { e ->
+                          val eEnd = e.startMin + e.minutes
+                          if (a.startMin < eEnd && e.startMin < aEnd) return true
+                      }
+                  }
+              }
+              return false
+          }
+
+          // 检查通知使用权
+          fun isNotificationListenerEnabled(ctx: android.content.Context): Boolean {
+              val flat = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
+              return flat?.contains(ctx.packageName) == true
           }
 
           class MainActivity : ComponentActivity() {
@@ -2034,7 +2175,7 @@ jobs:
                                enabled: Boolean = true, placeholder: String = "",
                                keyboardType: KeyboardType = KeyboardType.Text,
                                textStyle: TextStyle = MaterialTheme.typography.bodyMedium,
-                               hPad: Int = 8) {
+                               hPad: Int = 8, singleLine: Boolean = true) {
               BasicTextField(
                   value = value, onValueChange = onValueChange,
                   modifier = modifier
@@ -2043,7 +2184,7 @@ jobs:
                       .padding(horizontal = hPad.dp, vertical = 6.dp),
                   enabled = enabled,
                   textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
-                  singleLine = true,
+                  singleLine = singleLine,
                   keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
                   decorationBox = { inner ->
                       Box(contentAlignment = Alignment.CenterStart) {
@@ -2068,6 +2209,23 @@ jobs:
                       v.toIntOrNull()?.let { onChange(it.coerceIn(min, max)) }
                   }, Modifier.width(56.dp), enabled, "", KeyboardType.Number)
                   Text(unit, style = MaterialTheme.typography.bodySmall)
+              }
+          }
+
+          // 紧凑步进：只有 - / + 两个按钮（需求 6.1C）
+          @Composable
+          fun CompactStepper(value: Int, enabled: Boolean, onChange: (Int) -> Unit, min: Int = 1, max: Int = 999, unit: String = "分") {
+              var text by remember { mutableStateOf(value.toString()) }
+              LaunchedEffect(value) { if (value.toString() != text) text = value.toString() }
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                  SmallStepBtn("-", enabled && value > min) { onChange((value - 1).coerceAtLeast(min)) }
+                  CompactTextField(text, { input ->
+                      val v = input.filter { it.isDigit() }.take(3)
+                      text = v
+                      v.toIntOrNull()?.let { onChange(it.coerceIn(min, max)) }
+                  }, Modifier.width(44.dp), enabled, "", KeyboardType.Number)
+                  Text(unit, style = MaterialTheme.typography.bodySmall, fontSize = 11.sp)
+                  SmallStepBtn("+", enabled && value < max) { onChange((value + 1).coerceAtMost(max)) }
               }
           }
 
@@ -2146,12 +2304,15 @@ jobs:
               ) { Text(text, color = if (enabled) fg else fg.copy(alpha = 0.4f), fontSize = 11.sp, maxLines = 1, softWrap = false) }
           }
 
+          // 权限检查：通知 / 悬浮窗 / 全屏 / 通知使用权 / 电池
           @Composable
           fun PermissionsCheck() {
               val ctx = LocalContext.current
               var needsFsi by remember { mutableStateOf(false) }
               var needsOverlay by remember { mutableStateOf(false) }
               var needsNotif by remember { mutableStateOf(false) }
+              var needsListener by remember { mutableStateOf(false) }
+              var needsBattery by remember { mutableStateOf(false) }
               LaunchedEffect(Unit) {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       try {
@@ -2162,6 +2323,9 @@ jobs:
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) needsOverlay = !Settings.canDrawOverlays(ctx)
                   needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                       ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                  needsListener = !isNotificationListenerEnabled(ctx)
+                  val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+                  needsBattery = pm?.isIgnoringBatteryOptimizations(ctx.packageName)?.not() ?: false
               }
               Column(Modifier.fillMaxWidth()) {
                   if (needsNotif) {
@@ -2186,7 +2350,7 @@ jobs:
                           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                           Column(Modifier.padding(10.dp)) {
                               Text("⚠️ 需要「悬浮窗」权限", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
-                              Text("锁屏弹出必须开启此项", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                              Text("锁屏弹出必须开启", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
                               Spacer(Modifier.height(6.dp))
                               Button(onClick = {
                                   try {
@@ -2204,7 +2368,6 @@ jobs:
                           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                           Column(Modifier.padding(10.dp)) {
                               Text("⚠️ 需要「全屏通知」权限", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
-                              Text("Android 14+ 必须开启，否则锁屏不会自动弹", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
                               Spacer(Modifier.height(6.dp))
                               Button(onClick = {
                                   try {
@@ -2214,6 +2377,48 @@ jobs:
                                       })
                                   } catch (e: Throwable) {}
                               }) { Text("去开启") }
+                          }
+                      }
+                  }
+                  // 通知使用权（锁屏兜底最强）
+                  if (needsListener) {
+                      Card(Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                          Column(Modifier.padding(10.dp)) {
+                              Text("⚠️ 需要「通知使用权」", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                              Text("华为/小米锁屏弹窗必开此项", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                              Spacer(Modifier.height(6.dp))
+                              Button(onClick = {
+                                  try {
+                                      ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      })
+                                  } catch (e: Throwable) {
+                                      try {
+                                          ctx.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS").apply {
+                                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                          })
+                                      } catch (e2: Throwable) {}
+                                  }
+                              }) { Text("去开启") }
+                          }
+                      }
+                  }
+                  if (needsBattery) {
+                      Card(Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                          Column(Modifier.padding(10.dp)) {
+                              Text("⚠️ 建议关闭「电池优化」", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                              Text("防止后台被杀", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                              Spacer(Modifier.height(6.dp))
+                              Button(onClick = {
+                                  try {
+                                      ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                          data = Uri.parse("package:${ctx.packageName}")
+                                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      })
+                                  } catch (e: Throwable) {}
+                              }) { Text("去关闭") }
                           }
                       }
                   }
@@ -2310,6 +2515,7 @@ jobs:
               }
           }
 
+          // 循环模式：用 CompactStepper（- 和 + 两个按钮）让标题框更长
           @Composable
           fun LoopConfig(stages: List<Stage>, loop: Boolean, onStagesChange: (List<Stage>) -> Unit, onLoopChange: (Boolean) -> Unit) {
               Card(Modifier.fillMaxWidth()) {
@@ -2320,16 +2526,16 @@ jobs:
                           Switch(loop, onLoopChange)
                       }
                       stages.forEachIndexed { i, s ->
-                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                               CompactTextField(s.name, { v ->
                                   onStagesChange(stages.toMutableList().also { it[i] = s.copy(name = v) })
-                              }, Modifier.weight(1f), placeholder = "阶段标题")
-                              DurationWithSteps(s.minutes, true, { v ->
+                              }, Modifier.weight(1.8f), placeholder = "阶段标题", hPad = 6)
+                              CompactStepper(s.minutes, true, { v ->
                                   onStagesChange(stages.toMutableList().also { it[i] = s.copy(minutes = v) })
                               }, 1, 999, "分")
                               TextButton(onClick = { if (stages.size > 1) onStagesChange(stages - s) },
-                                  contentPadding = PaddingValues(2.dp), modifier = Modifier.height(32.dp).width(22.dp)) {
-                                  Text("×", fontSize = 16.sp)
+                                  contentPadding = PaddingValues(2.dp), modifier = Modifier.height(32.dp).width(20.dp)) {
+                                  Text("×", fontSize = 14.sp)
                               }
                           }
                       }
@@ -2379,47 +2585,90 @@ jobs:
               }
           }
 
-          // 表单阶段行：只读起止/时长，只改标题
+          // ============ 表单阶段行：固定比例 + 3 位数字 ============
+          // 比例：标题 1.2 | 起 0.9 | - 0.2 | 止 0.9 | 时长 0.6 | × 0.3
           @Composable
           fun FormStageRow(index: Int, stage: Stage, onTitleChange: (String) -> Unit, onDelete: () -> Unit) {
               val startMin = if (stage.startMin >= 0) stage.startMin else 0
               val endMin = startMin + stage.minutes
-              Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                  CompactTextField(stage.name, { onTitleChange(it) },
-                      Modifier.weight(1f), placeholder = "标题", textStyle = MaterialTheme.typography.bodySmall)
-                  Text(formatHm(startMin), fontSize = 12.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Medium)
-                  Text("-", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                  Text(formatHm(endMin % 1440), fontSize = 12.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Medium)
-                  Text("${stage.minutes}分", fontSize = 11.sp, maxLines = 1, softWrap = false, color = MaterialTheme.colorScheme.primary)
-                  TextButton(onClick = onDelete, contentPadding = PaddingValues(0.dp), modifier = Modifier.height(28.dp).width(20.dp)) {
-                      Text("×", fontSize = 16.sp)
+              Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                  // 标题框（长标题自动换行）
+                  Box(Modifier.weight(1.2f).padding(end = 2.dp)) {
+                      BasicTextField(
+                          value = stage.name, onValueChange = { onTitleChange(it) },
+                          modifier = Modifier.fillMaxWidth()
+                              .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                              .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                              .padding(horizontal = 6.dp, vertical = 4.dp),
+                          textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                          maxLines = 3,
+                          decorationBox = { inner ->
+                              Box(contentAlignment = Alignment.CenterStart) {
+                                  if (stage.name.isEmpty()) {
+                                      Text("标题", style = MaterialTheme.typography.bodySmall,
+                                          color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                  }
+                                  inner()
+                              }
+                          }
+                      )
+                  }
+                  Box(Modifier.weight(0.9f), contentAlignment = Alignment.Center) {
+                      Text(formatHm(startMin), fontSize = 11.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Medium)
+                  }
+                  Box(Modifier.weight(0.2f), contentAlignment = Alignment.Center) {
+                      Text("-", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                  }
+                  Box(Modifier.weight(0.9f), contentAlignment = Alignment.Center) {
+                      Text(formatHm(endMin % 1440), fontSize = 11.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Medium)
+                  }
+                  Box(Modifier.weight(0.6f), contentAlignment = Alignment.Center) {
+                      Text("%03d分".format(stage.minutes), fontSize = 10.sp, maxLines = 1, softWrap = false, color = MaterialTheme.colorScheme.primary)
+                  }
+                  Box(Modifier.weight(0.3f), contentAlignment = Alignment.Center) {
+                      TextButton(onClick = onDelete, contentPadding = PaddingValues(0.dp), modifier = Modifier.height(28.dp).width(18.dp)) {
+                          Text("×", fontSize = 14.sp)
+                      }
                   }
               }
           }
 
-          // 手动添加页用的可编辑行
+          // 手动添加页可编辑行：比例和 FormStageRow 一致，但起止可编辑
           @Composable
           fun ManualStageRow(index: Int, stage: Stage, onUpdate: (Stage) -> Unit, onDelete: () -> Unit) {
               val startMin = if (stage.startMin >= 0) stage.startMin else 0
               val endMin = (startMin + stage.minutes) % 1440
-              Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                  CompactTextField(stage.name, { onUpdate(stage.copy(name = it)) },
-                      Modifier.weight(1f), placeholder = "标题", textStyle = MaterialTheme.typography.bodySmall, hPad = 6)
-                  FixedTimeField(formatHm(startMin), { v ->
-                      parseHm(v)?.let { m ->
-                          val d = (endMin - m).let { if (it <= 0) it + 1440 else it }
-                          onUpdate(stage.copy(startMin = m, minutes = d))
+              Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                  Box(Modifier.weight(1.2f).padding(end = 2.dp)) {
+                      CompactTextField(stage.name, { onUpdate(stage.copy(name = it)) },
+                          Modifier.fillMaxWidth(), placeholder = "标题", textStyle = MaterialTheme.typography.bodySmall, hPad = 6)
+                  }
+                  Box(Modifier.weight(0.9f), contentAlignment = Alignment.Center) {
+                      FixedTimeField(formatHm(startMin), { v ->
+                          parseHm(v)?.let { m ->
+                              val d = (endMin - m).let { if (it <= 0) it + 1440 else it }
+                              onUpdate(stage.copy(startMin = m, minutes = d))
+                          }
+                      }, compact = true)
+                  }
+                  Box(Modifier.weight(0.2f), contentAlignment = Alignment.Center) {
+                      Text("-", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                  }
+                  Box(Modifier.weight(0.9f), contentAlignment = Alignment.Center) {
+                      FixedTimeField(formatHm(endMin), { v ->
+                          parseHm(v)?.let { m ->
+                              val d = (m - startMin).let { if (it <= 0) it + 1440 else it }
+                              onUpdate(stage.copy(minutes = d))
+                          }
+                      }, compact = true)
+                  }
+                  Box(Modifier.weight(0.6f), contentAlignment = Alignment.Center) {
+                      Text("%03d分".format(stage.minutes), fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                  }
+                  Box(Modifier.weight(0.3f), contentAlignment = Alignment.Center) {
+                      TextButton(onClick = onDelete, contentPadding = PaddingValues(0.dp), modifier = Modifier.height(28.dp).width(18.dp)) {
+                          Text("×", fontSize = 14.sp)
                       }
-                  }, compact = true)
-                  Text("-", style = MaterialTheme.typography.bodySmall, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                  FixedTimeField(formatHm(endMin), { v ->
-                      parseHm(v)?.let { m ->
-                          val d = (m - startMin).let { if (it <= 0) it + 1440 else it }
-                          onUpdate(stage.copy(minutes = d))
-                      }
-                  }, compact = true)
-                  TextButton(onClick = onDelete, contentPadding = PaddingValues(0.dp), modifier = Modifier.height(28.dp).width(18.dp)) {
-                      Text("×", fontSize = 14.sp)
                   }
               }
           }
@@ -2499,6 +2748,7 @@ jobs:
               }
           }
 
+          // ============ 表单页 ============
           @Composable
           fun FormPage() {
               val ctx = LocalContext.current
@@ -2512,7 +2762,7 @@ jobs:
                   ManualAddPage(
                       onCancel = { showManualPage = false },
                       onConfirm = { newStages ->
-                          stages = stages + newStages
+                          stages = mergeStages(stages, newStages)
                           Store.saveStages(ctx, stages)
                           showManualPage = false
                       }
@@ -2547,30 +2797,35 @@ jobs:
                           }
                       }
                   }
+                  // ============ 合并后的「添加方式」卡片 ============
                   item {
                       Card(Modifier.fillMaxWidth()) {
                           Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                              Text("添加方式", style = MaterialTheme.typography.titleSmall)
+                              Text("添加方式（生成后自动追加）", style = MaterialTheme.typography.titleSmall)
                               Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                   OutlinedButton(
                                       onClick = {
                                           val l = Store.loadLastStartStages(ctx)
-                                          if (l.isNotEmpty()) { stages = l; Store.saveStages(ctx, stages) }
+                                          if (l.isNotEmpty()) {
+                                              stages = mergeStages(stages, l)
+                                              Store.saveStages(ctx, stages)
+                                          }
                                       },
                                       modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)
-                                  ) { Text("📋 上次", fontSize = 11.sp, maxLines = 1) }
+                                  ) { Text("+ 上次表单", fontSize = 11.sp, maxLines = 1) }
                                   OutlinedButton(
                                       onClick = { showTemplateDialog = true },
                                       modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)
-                                  ) { Text("🔁 模板", fontSize = 11.sp, maxLines = 1) }
+                                  ) { Text("+ 循环模板", fontSize = 11.sp, maxLines = 1) }
                                   OutlinedButton(
                                       onClick = { showManualPage = true },
                                       modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)
-                                  ) { Text("✏️ 手动", fontSize = 11.sp, maxLines = 1) }
+                                  ) { Text("+ 手动添加", fontSize = 11.sp, maxLines = 1) }
                               }
                           }
                       }
                   }
+                  // ============ 表单阶段列表（已删「+ 添加阶段」） ============
                   item {
                       Card(Modifier.fillMaxWidth()) {
                           Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2589,12 +2844,6 @@ jobs:
                                       )
                                   }
                               }
-                              OutlinedButton(onClick = {
-                                  val now = LocalTime.now()
-                                  val m = now.hour * 60 + now.minute
-                                  stages = stages + Stage("阶段${stages.size + 1}", 10, m)
-                                  Store.saveStages(ctx, stages)
-                              }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) { Text("+ 添加阶段") }
                           }
                       }
                   }
@@ -2606,7 +2855,7 @@ jobs:
                       initialTemplate = Store.loadLoopStages(ctx),
                       onDismiss = { showTemplateDialog = false },
                       onConfirm = { expanded ->
-                          stages = expanded
+                          stages = mergeStages(stages, expanded)
                           Store.saveStages(ctx, stages)
                           showTemplateDialog = false
                       }
@@ -2614,11 +2863,15 @@ jobs:
               }
           }
 
+          // ============ 待办 Tab ============
           @Composable
           fun TodoTab() {
               val ctx = LocalContext.current
               var todos by remember { mutableStateOf(Store.loadTodos(ctx)) }
-              var filter by remember { mutableStateOf("ALL") }
+              var timeFilter by remember { mutableStateOf("ALL") }   // ALL/TODAY/WEEK/MONTH
+              var symbolFilter by remember { mutableStateOf("ALL") } // ALL/@/#/... 
+              var statusFilter by remember { mutableStateOf("ALL") } // ALL/ACTIVE/DONE
+              var typeFilter by remember { mutableStateOf("ALL") }   // ALL/ONCE/INTERVAL
               var editing by remember { mutableStateOf<Todo?>(null) }
               var showEdit by remember { mutableStateOf(false) }
 
@@ -2629,30 +2882,98 @@ jobs:
                   TodoScheduler.sync(ctx, old, newList)
               }
 
+              fun todoTriggersToday(t: Todo): Boolean =
+                  TodoScheduler.isTriggerDate(t, LocalDate.now())
+              fun todoTriggersThisWeek(t: Todo): Boolean {
+                  val ws = LocalDate.now().with(DayOfWeek.MONDAY)
+                  for (i in 0..6) if (TodoScheduler.isTriggerDate(t, ws.plusDays(i.toLong()))) return true
+                  return false
+              }
+              fun todoTriggersThisMonth(t: Todo): Boolean {
+                  val ym = YearMonth.now()
+                  for (d in 1..ym.lengthOfMonth()) {
+                      if (TodoScheduler.isTriggerDate(t, ym.atDay(d))) return true
+                  }
+                  return false
+              }
+
+              val filtered = todos.filter { todo ->
+                  val okStatus = when (statusFilter) {
+                      "ACTIVE" -> !todo.done
+                      "DONE" -> todo.done
+                      else -> true
+                  }
+                  val okType = when (typeFilter) {
+                      "ONCE" -> todo.remindType == "ONCE"
+                      "INTERVAL" -> todo.remindType == "INTERVAL"
+                      else -> true
+                  }
+                  val todoSym = if (todo.remindType == "ONCE") "·" else todo.symbol.ifBlank { "@" }
+                  val okSymbol = symbolFilter == "ALL" || todoSym == symbolFilter
+                  val okTime = when (timeFilter) {
+                      "TODAY" -> todoTriggersToday(todo)
+                      "WEEK" -> todoTriggersThisWeek(todo)
+                      "MONTH" -> todoTriggersThisMonth(todo)
+                      else -> true
+                  }
+                  okStatus && okType && okSymbol && okTime
+              }
+
               Column(Modifier.fillMaxSize()) {
-                  Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                      SmallChip(filter == "ALL", true, "全部") { filter = "ALL" }
-                      SmallChip(filter == "ACTIVE", true, "未完成") { filter = "ACTIVE" }
-                      SmallChip(filter == "DONE", true, "已完成") { filter = "DONE" }
+                  // 第一行：状态 + 类型 + 新增按钮
+                  Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                      SmallChip(statusFilter == "ALL", true, "全部") { statusFilter = "ALL" }
+                      SmallChip(statusFilter == "ACTIVE", true, "未完成") { statusFilter = "ACTIVE" }
+                      SmallChip(statusFilter == "DONE", true, "已完成") { statusFilter = "DONE" }
                       Spacer(Modifier.weight(1f))
                       Button(onClick = {
                           editing = Todo(
-                              id = System.currentTimeMillis(), title = "", symbol = "",
+                              id = System.currentTimeMillis(), title = "", symbol = "@",
                               remindType = "ONCE",
                               onceAt = System.currentTimeMillis() + 3600_000L,
                               enabled = true
                           )
                           showEdit = true
-                      }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("+") }
+                      }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+") }
                   }
-                  val filtered = when (filter) {
-                      "ACTIVE" -> todos.filter { !it.done }
-                      "DONE" -> todos.filter { it.done }
-                      else -> todos
+                  // 第二行：类型筛选
+                  Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                      Text("类型", style = MaterialTheme.typography.labelSmall)
+                      SmallChip(typeFilter == "ALL", true, "全部") { typeFilter = "ALL" }
+                      SmallChip(typeFilter == "ONCE", true, "一次性") { typeFilter = "ONCE" }
+                      SmallChip(typeFilter == "INTERVAL", true, "固定间隔") { typeFilter = "INTERVAL" }
                   }
+                  // 第三行：时间筛选
+                  Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                      Text("时间", style = MaterialTheme.typography.labelSmall)
+                      SmallChip(timeFilter == "ALL", true, "全部") { timeFilter = "ALL" }
+                      SmallChip(timeFilter == "TODAY", true, "今天") { timeFilter = "TODAY" }
+                      SmallChip(timeFilter == "WEEK", true, "本周") { timeFilter = "WEEK" }
+                      SmallChip(timeFilter == "MONTH", true, "本月") { timeFilter = "MONTH" }
+                  }
+                  // 第四行：符号筛选（可横滑）
+                  Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                      verticalAlignment = Alignment.CenterVertically) {
+                      Text("符号", style = MaterialTheme.typography.labelSmall)
+                      Spacer(Modifier.width(4.dp))
+                      Box(Modifier.weight(1f)) {
+                          androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                              item {
+                                  SmallChip(symbolFilter == "ALL", true, "不限") { symbolFilter = "ALL" }
+                              }
+                              items(TodoSymbolOptions) { s ->
+                                  SmallChip(symbolFilter == s, true, s) { symbolFilter = s }
+                              }
+                          }
+                      }
+                  }
+                  // 列表
                   if (filtered.isEmpty()) {
                       Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                          Text("暂无待办", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          Text("暂无符合条件的待办", color = MaterialTheme.colorScheme.onSurfaceVariant)
                       }
                   } else {
                       LazyColumn(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2662,7 +2983,7 @@ jobs:
                                       Checkbox(todo.done, { checked ->
                                           updateList(todos.map { if (it.id == todo.id) it.copy(done = checked) else it })
                                       })
-                                      Text(todoSymbol(todo), fontSize = 22.sp)
+                                      Text(todoSymbol(todo), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                                       Spacer(Modifier.width(6.dp))
                                       Column(Modifier.weight(1f).clickable { editing = todo; showEdit = true }) {
                                           Text(todo.title, fontWeight = FontWeight.Bold)
@@ -2704,7 +3025,8 @@ jobs:
           @Composable
           fun TodoEditDialog(initial: Todo, onDismiss: () -> Unit, onSave: (Todo) -> Unit, onDelete: () -> Unit) {
               var title by remember { mutableStateOf(initial.title) }
-              var symbol by remember { mutableStateOf(initial.symbol) }
+              var symbol by remember { mutableStateOf(initial.symbol.ifBlank { "@" }) }
+              var customSymbol by remember { mutableStateOf("") }
               var note by remember { mutableStateOf(initial.note) }
               var remindType by remember { mutableStateOf(initial.remindType) }
               var onceDate by remember { mutableStateOf(
@@ -2738,21 +3060,27 @@ jobs:
                               Text("标题", Modifier.width(48.dp), style = MaterialTheme.typography.labelSmall)
                               CompactTextField(title, { title = it }, Modifier.weight(1f), placeholder = "待办标题")
                           }
+                          // 符号：下拉 + 自定义输入框（3.1D）
                           Row(verticalAlignment = Alignment.CenterVertically) {
                               Text("符号", Modifier.width(48.dp), style = MaterialTheme.typography.labelSmall)
                               Box {
                                   TextButton(onClick = { symbolExpanded = true }, contentPadding = PaddingValues(4.dp)) {
-                                      Text((symbol.ifBlank { "🔔" }) + " ▼", fontSize = 18.sp)
+                                      Text((symbol.ifBlank { "@" }) + " ▼", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                   }
                                   DropdownMenu(expanded = symbolExpanded, onDismissRequest = { symbolExpanded = false }) {
                                       TodoSymbolOptions.forEach { s ->
                                           DropdownMenuItem(
-                                              text = { Text(s, fontSize = 20.sp) },
+                                              text = { Text(s, fontSize = 18.sp, fontWeight = FontWeight.Bold) },
                                               onClick = { symbol = s; symbolExpanded = false }
                                           )
                                       }
                                   }
                               }
+                              Spacer(Modifier.width(4.dp))
+                              CompactTextField(customSymbol, {
+                                  customSymbol = it.take(2)
+                                  if (it.isNotBlank()) symbol = it.take(2)
+                              }, Modifier.width(48.dp), placeholder = "自定", textStyle = MaterialTheme.typography.bodySmall, hPad = 4)
                               Text("（固定间隔用）", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                           }
                           Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2915,7 +3243,7 @@ jobs:
                   Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                       Button(onClick = {
                           editingTodo = Todo(
-                              id = System.currentTimeMillis(), title = "", symbol = "",
+                              id = System.currentTimeMillis(), title = "", symbol = "@",
                               remindType = "ONCE", onceAt = System.currentTimeMillis() + 3600_000L, enabled = true
                           )
                       }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+ 待办", fontSize = 12.sp) }
@@ -3005,7 +3333,7 @@ jobs:
                                               Row(Modifier.fillMaxWidth().clickable {
                                                   selectedDate = dateForLoop; editingTodo = t
                                               }, verticalAlignment = Alignment.CenterVertically) {
-                                                  Text(todoSymbol(t), fontSize = 14.sp)
+                                                  Text(todoSymbol(t), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                                   Spacer(Modifier.width(4.dp))
                                                   Text(if (t.remindType == "ONCE") "一次性" else t.times.joinToString(","),
                                                       fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
@@ -3033,7 +3361,7 @@ jobs:
                                                       Row(Modifier.fillMaxWidth().clickable {
                                                           selectedDate = dateForLoop; editingTodo = t
                                                       }, verticalAlignment = Alignment.CenterVertically) {
-                                                          Text(todoSymbol(t), fontSize = 12.sp)
+                                                          Text(todoSymbol(t), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                                           Text(" ${t.title}", fontSize = 11.sp)
                                                       }
                                                   }
@@ -3080,7 +3408,7 @@ jobs:
                                   Text("待办", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                   dayTodos.forEach { t ->
                                       Row(verticalAlignment = Alignment.CenterVertically) {
-                                          Text(todoSymbol(t), fontSize = 16.sp); Spacer(Modifier.width(6.dp))
+                                          Text(todoSymbol(t), fontSize = 16.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(6.dp))
                                           Text(t.title, Modifier.weight(1f))
                                       }
                                   }
@@ -3159,7 +3487,7 @@ jobs:
                   }
                   if (dayTodos.isNotEmpty()) {
                       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                          dayTodos.take(2).forEach { t -> Text(todoSymbol(t), fontSize = 10.sp) }
+                          dayTodos.take(2).forEach { t -> Text(todoSymbol(t), fontSize = 10.sp, fontWeight = FontWeight.Bold) }
                           if (dayTodos.size > 2) Text("+${dayTodos.size - 2}", fontSize = 7.sp, color = MaterialTheme.colorScheme.primary)
                       }
                   }
@@ -3282,5 +3610,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: LoopTimer-v11.2-debug
+          name: LoopTimer-v11.3-debug
           path: app/build/outputs/apk/debug/*.apk
