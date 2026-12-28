@@ -2545,7 +2545,7 @@ jobs:
               var editing by remember { mutableStateOf<Todo?>(null) }
               Column(Modifier.fillMaxSize().padding(8.dp)) {
                   Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                      Text("待办", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                      Text("待办", fontWeight = FontWeight.Bold, Modifier.weight(1f))
                       Button({ editing = null; showDialog = true }) { Text("添加") }
                   }
                   LazyColumn(Modifier.weight(1f).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2874,7 +2874,7 @@ jobs:
                   val first = currentMonth.atDay(1)
                   val offset = first.dayOfWeek.value - 1
                   val start = first.minusDays(offset.toLong())
-                  LazyVerticalGrid(columns = GridCells.Fixed(7), modifier = Modifier.fillMaxWidth().height(74.dp * 6)) {
+                  LazyVerticalGrid(columns = GridCells.Fixed(7), modifier = Modifier.fillMaxWidth().height(6 * 74.dp)) {
                       for (i in 0 until 42) {
                           val date = start.plusDays(i.toLong())
                           val inMonth = YearMonth.from(date) == currentMonth
@@ -3007,3 +3007,4 @@ jobs:
         with:
           name: LoopTimer-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          
